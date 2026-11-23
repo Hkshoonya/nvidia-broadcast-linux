@@ -10,6 +10,16 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
   (Arch/CachyOS `cudnn`). Previously every convolution failed and ONNX Runtime
   silently ran RVM on CPU. Read-only wheel directories are supported, and a
   runtime CPU fallback is now logged together with any second cuDNN build.
+- **Smoother inline background replacement** - Inline-inference modes
+  (DocZeus, CUDA High Quality/Balanced, CUDA Fast replace) now overlap model
+  inference, matte refinement and the replacement matte of newer frames with
+  compositing an older one on dedicated worker threads, and replace-mode
+  fringe cleanup runs alongside the final matte. Every composite still uses
+  its own frame's matte and each stage keeps its history in frame order, so
+  rendered frames are unchanged; output trails capture by up to three frames.
+  Several full-frame matte steps also avoid redundant temporaries with
+  bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
+  the serial path.
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
