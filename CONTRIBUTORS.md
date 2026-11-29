@@ -171,6 +171,16 @@ Prevent accidental slider changes during page scrolling.
   propagation and added wheel, modifier, keyboard and drag regression checks
   ([#199](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/199)).
 
+### MrElmida ([@MrElmida](https://github.com/MrElmida))
+
+**Areas:** Source installation.
+
+Keep distro TensorFlow out of source-install runtimes.
+
+- Diagnosed source-install verification failures caused by a distro TensorFlow
+  loading its bundled OpenSSL through mediapipe, and hid it from runtime
+  generations ([#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)).
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,

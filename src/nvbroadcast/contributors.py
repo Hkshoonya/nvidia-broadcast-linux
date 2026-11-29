@@ -118,6 +118,12 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         summary="Prevent accidental slider changes during page scrolling.",
         evidence=_pull_requests(199),
     ),
+    Contributor(
+        "MrElmida", "MrElmida", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Source installation",),
+        summary="Keep distro TensorFlow out of source-install runtimes.",
+        evidence=_pull_requests(221),
+    ),
 )
 
 CONTRIBUTOR_GITHUB_LOGINS = frozenset(
