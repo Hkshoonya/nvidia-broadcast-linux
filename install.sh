@@ -688,6 +688,13 @@ prepare_candidate
 
 create_virtual_environment() {
     "$PYTHON_BIN" -m venv "$VENV_DIR" --system-site-packages
+    # Keep distro TensorFlow/Keras (visible via system site-packages) out of
+    # the runtime; mediapipe imports them opportunistically and TensorFlow's
+    # bundled OpenSSL breaks the system cryptography package.
+    local venv_site
+    venv_site="$("$VENV_DIR/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    cp "$SCRIPT_DIR/scripts/_nvbroadcast_hide_system_ml.py" "$venv_site/"
+    echo "import _nvbroadcast_hide_system_ml" > "$venv_site/_nvbroadcast_hide_system_ml.pth"
     echo "Created virtual environment"
 }
 
