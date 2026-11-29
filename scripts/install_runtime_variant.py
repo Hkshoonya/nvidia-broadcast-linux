@@ -46,6 +46,46 @@ def prepare_virtualenv_namespaces() -> None:
         temporary.unlink(missing_ok=True)
 
 
+CUDNN_DISTRIBUTIONS = ("nvidia-cudnn-cu12", "nvidia-cudnn-cu13")
+
+
+def link_cudnn_versioned_sonames(site: Path | None = None) -> list[Path]:
+    """Keep cuDNN's sub-library dlopen() calls inside the runtime's wheel.
+
+    cuDNN 9 loads its engines by full version (``libcudnn_ops.so.9.28.1``),
+    but the wheels only ship ``.so.9`` files. The lookup then falls through
+    to the dynamic linker cache, so a distro cuDNN (e.g. Arch ``cudnn`` built
+    for another CUDA major) is mixed into the process and the CUDA provider
+    fails with CUDNN_STATUS_SUBLIBRARY_LOADING_FAILED. Relative symlinks next
+    to the wheel files resolve those names to the already-loaded libraries.
+    """
+    from importlib import metadata
+
+    site = site or Path(sysconfig.get_path("purelib"))
+    created: list[Path] = []
+    for distribution in CUDNN_DISTRIBUTIONS:
+        try:
+            version = metadata.version(distribution)
+        except metadata.PackageNotFoundError:
+            continue
+        release = ".".join(version.split(".")[:3])
+        lib_dir = site / "nvidia" / "cudnn" / "lib"
+        if not lib_dir.is_dir():
+            continue
+        major = release.split(".")[0]
+        for library in sorted(lib_dir.glob(f"libcudnn*.so.{major}")):
+            if library.is_symlink() or not library.is_file():
+                continue
+            versioned = library.with_name(
+                library.name[: -len(major)] + release
+            )
+            if versioned.exists() or versioned.is_symlink():
+                continue
+            versioned.symlink_to(library.name)
+            created.append(versioned)
+    return created
+
+
 def run_pip(*arguments: str) -> None:
     subprocess.run(
         [sys.executable, "-m", "pip", *arguments],
@@ -259,6 +299,8 @@ def install(
         # onnxruntime requirement cannot replace the selected runtime owner.
         run_pip("install", "--no-deps", FASTER_WHISPER_REQUIREMENT)
     validate_selected_owner(project, variant)
+    if variant == "cuda":
+        link_cudnn_versioned_sonames()
     validate_meeting_dependencies(variant, meeting_backends, development=development)
     probe_options = {}
     if runtime_wheels:
