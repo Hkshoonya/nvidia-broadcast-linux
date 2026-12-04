@@ -259,6 +259,17 @@ exit 1
         self.assertNotIn("sudo dnf install python3.14", result.stderr)
         self.assertIn("Snap", result.stderr)
 
+    def test_fedora_default_315_guidance_survives_alternate_binding_failure(self):
+        self._write_interpreter("python3.14", (3, 14), has_desktop_bindings=False)
+        self._write_interpreter("python3", (3, 15))
+
+        result = self._run_selector("--package-manager", "dnf", "--require-desktop-bindings")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("required desktop bindings", result.stderr)
+        self.assertIn("experimental source-built CPU dependencies", result.stderr)
+        self.assertIn("--experimental-python315", result.stderr)
+
     def test_fedora_alternate_python_without_bindings_reports_exact_requirement(self):
         requested = self._write_interpreter(
             "python3.14", (3, 14), has_desktop_bindings=False

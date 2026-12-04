@@ -286,6 +286,7 @@ done
 
 if [ "$REQUIRE_DESKTOP_BINDINGS" = true ] && [ "$SAW_MISSING_DESKTOP_BINDINGS" = true ]; then
     echo "ERROR: No CPython $SUPPORTED_PYTHON_RANGE interpreter can import the required desktop bindings." >&2
+    if [ "$SAW_PYTHON315" = true ]; then print_python315_guidance; fi
     print_desktop_binding_guidance
     exit 1
 fi
