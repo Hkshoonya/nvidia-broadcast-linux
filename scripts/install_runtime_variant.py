@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import csv
+from importlib import metadata
 import os
 from pathlib import Path
 import subprocess
@@ -44,6 +46,97 @@ def prepare_virtualenv_namespaces() -> None:
         os.replace(temporary, site / "00-nvbroadcast-google-namespace.pth")
     finally:
         temporary.unlink(missing_ok=True)
+
+
+CUDNN_DISTRIBUTION = "nvidia-cudnn-cu12"
+
+
+def prepare_cudnn_wheel() -> None:
+    """Make the wheel chosen by the resolver private to this virtualenv."""
+    if sys.prefix == sys.base_prefix:
+        raise RuntimeError("The CUDA runtime requires a virtual environment.")
+    prefix = Path(sys.prefix).resolve()
+    sites = {Path(sysconfig.get_path(key)).resolve() for key in ("purelib", "platlib")}
+    if any(not site.is_relative_to(prefix) for site in sites):
+        raise RuntimeError("Cannot prepare cuDNN outside the virtual environment.")
+
+    try:
+        distribution = metadata.distribution(CUDNN_DISTRIBUTION)
+    except metadata.PackageNotFoundError as error:
+        raise RuntimeError("The CUDA runtime is missing its selected cuDNN wheel.") from error
+    if Path(distribution.locate_file("")).resolve() not in sites:
+        # A normal pip install may reuse a wheel inherited from system site-packages.
+        # Reinstall only that exact version, leaving the inherited installation alone.
+        run_pip(
+            "install", "--force-reinstall", "--no-deps", "--only-binary=:all:",
+            f"{CUDNN_DISTRIBUTION}=={distribution.version}",
+        )
+        distribution = metadata.distribution(CUDNN_DISTRIBUTION)
+
+    site = Path(distribution.locate_file("")).resolve()
+    if site not in sites:
+        raise RuntimeError("The selected cuDNN wheel was not installed privately.")
+    link_cudnn_versioned_sonames(distribution, site)
+
+
+def link_cudnn_versioned_sonames(
+    distribution: metadata.Distribution, site: Path
+) -> list[Path]:
+    """Keep cuDNN's full-version dlopen() calls inside the selected wheel."""
+    release = distribution.version.split(".")[:3]
+    if len(release) != 3 or not all(part.isascii() and part.isdecimal() for part in release):
+        raise RuntimeError(f"Unexpected cuDNN wheel version: {distribution.version}")
+    major = release[0]
+    full_version = ".".join(release)
+    files = distribution.files or ()
+    records = [file for file in files
+               if file.name == "RECORD" and file.parent.name.endswith(".dist-info")]
+    if len(records) != 1:
+        raise RuntimeError("The selected cuDNN wheel must have one installed RECORD.")
+    record = Path(distribution.locate_file(records[0]))
+    if record.is_symlink() or not record.resolve().is_relative_to(site):
+        raise RuntimeError("The cuDNN wheel RECORD is outside the private runtime.")
+
+    lib_dir = site / "nvidia" / "cudnn" / "lib"
+    if not lib_dir.resolve().is_relative_to(site):
+        raise RuntimeError("The cuDNN wheel library directory is outside the private runtime.")
+    aliases = []
+    for file in files:
+        if file.parent.as_posix() != "nvidia/cudnn/lib":
+            continue
+        if not file.name.startswith("libcudnn") or not file.name.endswith(f".so.{major}"):
+            continue
+        library = lib_dir / file.name
+        if library.is_symlink() or not library.is_file():
+            continue
+        alias = library.with_name(f"{library.name[: -len(major)]}{full_version}")
+        if alias == library or alias.exists() or alias.is_symlink():
+            continue
+        aliases.append((alias, library.name))
+
+    if not aliases:
+        return []
+
+    # Record new links before creating them so pip removes them during upgrade.
+    # This never claims ownership of a file already supplied by the wheel or user.
+    with record.open(newline="", encoding="utf-8") as stream:
+        rows = list(csv.reader(stream))
+    recorded = {row[0] for row in rows if row}
+    rows.extend((alias.relative_to(site).as_posix(), "", "") for alias, _ in aliases
+                if alias.relative_to(site).as_posix() not in recorded)
+    descriptor, name = tempfile.mkstemp(dir=record.parent, prefix=".nvbroadcast-record-")
+    temporary = Path(name)
+    try:
+        with os.fdopen(descriptor, "w", newline="", encoding="utf-8") as stream:
+            os.fchmod(stream.fileno(), record.stat().st_mode & 0o777)
+            csv.writer(stream).writerows(rows)
+        os.replace(temporary, record)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+    for alias, library_name in aliases:
+        alias.symlink_to(library_name)
+    return [alias for alias, _ in aliases]
 
 
 def run_pip(*arguments: str) -> None:
@@ -259,6 +352,8 @@ def install(
         # onnxruntime requirement cannot replace the selected runtime owner.
         run_pip("install", "--no-deps", FASTER_WHISPER_REQUIREMENT)
     validate_selected_owner(project, variant)
+    if variant == "cuda":
+        prepare_cudnn_wheel()
     validate_meeting_dependencies(variant, meeting_backends, development=development)
     probe_options = {}
     if runtime_wheels:
