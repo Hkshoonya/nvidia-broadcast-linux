@@ -268,7 +268,16 @@ exit 1
         self.assertEqual(result.returncode, 1)
         self.assertIn("required desktop bindings", result.stderr)
         self.assertIn("experimental source-built CPU dependencies", result.stderr)
-        self.assertIn("--experimental-python315", result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("docs/PYTHON315.md", result.stderr)
+        self.assertIn(
+            '--wheelhouse "$PWD/build/python315-wheels" --runtime cpu',
+            result.stderr,
+        )
+        self.assertIn(
+            "./install.sh --python /path/to/python3.15 --experimental-python315",
+            result.stderr,
+        )
 
     def test_fedora_alternate_python_without_bindings_reports_exact_requirement(self):
         requested = self._write_interpreter(
