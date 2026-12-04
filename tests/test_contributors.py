@@ -111,7 +111,7 @@ class ContributorCreditTests(unittest.TestCase):
             {"perfectra1n", "Tenshock", "Nirusaki-Malaal"},
             {
                 "JohnMaingi-IXP", "pastor0711", "KadotyGamer",
-                "mauriciozaffari", "JZomDev", "bconrad162",
+                "mauriciozaffari", "JZomDev", "bconrad162", "MrElmida",
             },
         )
         all_credits = []

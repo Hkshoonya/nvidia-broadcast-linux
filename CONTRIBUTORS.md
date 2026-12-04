@@ -185,6 +185,16 @@ Snap module detection, CUDA library loading, and DeepFilterNet timing.
 - Aligns dry and filtered audio in the DeepFilterNet strength blend
   ([#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)).
 
+### MrElmida ([@MrElmida](https://github.com/MrElmida))
+
+**Areas:** Source installation.
+
+Keep distro TensorFlow out of source-install runtimes.
+
+- Diagnosed a source-install verification failure involving distro TensorFlow
+  and OpenSSL, then isolated the runtime from inherited TensorFlow and Keras
+  packages ([#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)).
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,
