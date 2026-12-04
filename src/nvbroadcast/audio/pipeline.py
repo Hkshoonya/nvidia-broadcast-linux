@@ -353,10 +353,13 @@ class AudioPipeline:
 
     def _push_buffer_direct(self, processed: np.ndarray):
         """Push one processed chunk to the active output backend."""
-        if self._output_process is not None:
-            if self._output_process.poll() is not None:
-                return f"process-exited={self._output_process.returncode}"
-            if self._output_process.stdin is None:
+        process = self._output_process
+        if process is not None:
+            returncode = process.poll()
+            if returncode is not None:
+                return f"process-exited={returncode}"
+            stdin = process.stdin
+            if stdin is None:
                 return "no-process-stdin"
             mono = processed.astype(np.float32, copy=False)
             n = len(mono)
@@ -368,9 +371,9 @@ class AudioPipeline:
             stereo[1:2 * n:2] = mono
             payload = memoryview(stereo)[:2 * n]
             try:
-                self._output_process.stdin.write(payload)
+                stdin.write(payload)
                 return f"wrote={payload.nbytes}"
-            except (BrokenPipeError, OSError) as exc:
+            except (OSError, ValueError) as exc:
                 return f"write-failed={exc.__class__.__name__}"
 
         if self._appsrc is None:
@@ -434,8 +437,10 @@ class AudioPipeline:
         self._output_worker.start()
 
     def _stop_output_worker_sync(self):
+        """Stop playback and retire its writer before allowing a restart."""
         self._stop_output_worker.set()
-        if self._output_worker is not None:
+        worker = self._output_worker
+        if worker is not None:
             with self._output_queue_lock:
                 try:
                     self._output_buffer_queue.put_nowait(None)
@@ -445,8 +450,13 @@ class AudioPipeline:
                     except queue.Empty:
                         pass
                     self._output_buffer_queue.put_nowait(None)
-            self._output_worker.join(timeout=2.0)
-            self._output_worker = None
+        # A writer can be blocked in a full pipe. Terminating the reader
+        # releases that write so the worker can observe the stop signal.
+        self._stop_output_process()
+        if worker is not None:
+            worker.join(timeout=2.0)
+            if not worker.is_alive():
+                self._output_worker = None
         self._clear_output_queue()
 
     def _clear_output_queue(self):
@@ -484,6 +494,11 @@ class AudioPipeline:
                 )
 
     def _start_output_process(self) -> bool:
+        # A worker that outlived the stop timeout must finish with its stop
+        # event set before another start can create a replacement transport.
+        if (self._stop_output_worker.is_set()
+                and self._output_worker is not None and self._output_worker.is_alive()):
+            return False
         if self._output_process is not None and self._output_process.poll() is None:
             return True
 
@@ -731,23 +746,25 @@ class AudioPipeline:
         self._helper_process = None
 
     def _stop_output_process(self):
-        if self._output_process is None:
+        process = self._output_process
+        if process is None:
             return
         try:
-            if self._output_process.stdin is not None:
-                self._output_process.stdin.close()
-        except Exception:
-            pass
-        try:
-            self._output_process.terminate()
-            self._output_process.wait(timeout=2)
+            process.terminate()
+            process.wait(timeout=2)
         except Exception:
             try:
-                self._output_process.kill()
-                self._output_process.wait(timeout=1)
+                process.kill()
+                process.wait(timeout=1)
             except Exception:
                 pass
-        self._output_process = None
+        finally:
+            try:
+                if process.stdin is not None:
+                    process.stdin.close()
+            except OSError:
+                pass
+            self._output_process = None
 
     # ─── Mic power save ─────────────────────────────────────────────────
 
@@ -906,7 +923,6 @@ class AudioPipeline:
             legacy_pipeline.set_state(Gst.State.NULL)
 
         self._stop_output_worker_sync()
-        self._stop_output_process()
 
         if output_pipeline is not None:
             if self._appsrc is not None:

@@ -141,6 +141,7 @@ class AudioOutputFreshnessTests(unittest.TestCase):
         started = threading.Event()
         statuses, errors = [], []
         self.pipeline._output_worker = mock.Mock()
+        self.pipeline._output_worker.is_alive.return_value = False
 
         def producer():
             started.set()
@@ -185,10 +186,72 @@ class AudioOutputFreshnessTests(unittest.TestCase):
         self.assertTrue(self.pipeline._output_buffer_queue.empty())
         self.assertIsNone(self.pipeline._output_worker)
 
+    def test_stop_terminates_playback_before_joining_blocked_worker(self):
+        self.pipeline._manage_virtual_mic = False
+        playback = mock.Mock()
+        playback.poll.return_value = None
+        self.pipeline._output_process = playback
+        self.pipeline._start_output_worker()
+        worker = self.pipeline._output_worker
+        write_started = threading.Event()
+        release_write = threading.Event()
+
+        def blocked_write(payload):
+            write_started.set()
+            release_write.wait(5)
+            raise BrokenPipeError
+
+        playback.stdin.write.side_effect = blocked_write
+        playback.terminate.side_effect = release_write.set
+        join = worker.join
+
+        def join_after_playback_termination(*, timeout):
+            playback.terminate.assert_called_once_with()
+            join(timeout=timeout)
+
+        try:
+            self.pipeline._enqueue_output_audio(np.ones(960, dtype=np.float32))
+            self.assertTrue(write_started.wait(2))
+            with mock.patch.object(worker, "join", side_effect=join_after_playback_termination):
+                self.pipeline.stop()
+            self.assertFalse(worker.is_alive())
+        finally:
+            release_write.set()
+            join(timeout=2)
+
+    def test_timed_out_worker_prevents_new_playback_until_it_exits(self):
+        worker = mock.Mock()
+        worker.is_alive.return_value = True
+        self.pipeline._output_worker = worker
+        self.pipeline._virtual_mic_backend = "pulse"
+
+        self.pipeline._stop_output_worker_sync()
+
+        self.assertIs(self.pipeline._output_worker, worker)
+        with mock.patch("nvbroadcast.audio.pipeline.subprocess.Popen") as spawn:
+            self.assertFalse(self.pipeline._start_output_process())
+        spawn.assert_not_called()
+        self.pipeline._start_output_worker()
+        self.assertIs(self.pipeline._output_worker, worker)
+        self.assertTrue(self.pipeline._stop_output_worker.is_set())
+
+        worker.is_alive.return_value = False
+        with mock.patch("nvbroadcast.audio.pipeline.subprocess.Popen") as spawn, \
+             mock.patch("nvbroadcast.audio.pipeline.time.sleep"):
+            spawn.return_value.poll.return_value = None
+            self.assertTrue(self.pipeline._start_output_process())
+        self.pipeline._start_output_worker()
+        try:
+            self.assertIsNot(self.pipeline._output_worker, worker)
+            self.assertFalse(self.pipeline._stop_output_worker.is_set())
+        finally:
+            self.pipeline._stop_output_worker_sync()
+
     def test_stop_replaces_full_queue_with_sentinel_before_join(self):
         self.pipeline._output_buffer_queue = queue.Queue(maxsize=1)
         self.pipeline._enqueue_output_audio(np.zeros(960, dtype=np.float32))
         worker = mock.Mock()
+        worker.is_alive.return_value = False
         self.pipeline._output_worker = worker
 
         def join(*, timeout):
