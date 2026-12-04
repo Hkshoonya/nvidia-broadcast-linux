@@ -91,6 +91,120 @@ class RecordingCaptureClockTests(unittest.TestCase):
             self.assertEqual(buffer.duration, duration)
             self.assertEqual(buffer.extract_dup(0, buffer.get_size()), frozen)
 
+    def test_pause_after_preview_drains_frame_records_the_displayed_pixels(self):
+        pipeline, capture, _recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._width = pipeline._height = 2
+        pipeline._preview_callback = mock.Mock()
+        displayed = bytes((1, 2, 3, 255)) * 4
+        newer = bytes((4, 5, 6, 255)) * 4
+        pipeline._effect_callback = mock.Mock(return_value=newer)
+        pipeline._latest_frame = displayed
+        pipeline._tick_preview()
+        pipeline._preview_callback.assert_called_once()
+        self.assertIsNone(pipeline._latest_frame)
+        pipeline.set_paused(True)
+
+        sample = self.sample()
+        sink = SimpleNamespace(emit=lambda _name: sample, get_parent=lambda: capture)
+        self.assertEqual(pipeline._on_effects_sample(sink, pipeline._capture_generation), Gst.FlowReturn.OK)
+
+        pipeline._effect_callback.assert_not_called()
+        signal, buffer = pipeline._rec_appsrc.emit.call_args.args
+        self.assertEqual(signal, "push-buffer")
+        self.assertEqual((buffer.pts, buffer.dts), (50_000_000, 50_000_000))
+        self.assertEqual(buffer.extract_dup(0, buffer.get_size()), displayed)
+
+    def test_preview_callback_cannot_retain_a_retired_capture_frame(self):
+        pipeline, _capture, _recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._width = pipeline._height = 2
+        pipeline._latest_frame = bytes((1, 2, 3, 255)) * 4
+        pipeline._preview_callback = mock.Mock(side_effect=lambda _texture: pipeline.stop())
+
+        with mock.patch("nvbroadcast.video.pipeline.GLib.timeout_add"):
+            pipeline._tick_preview()
+
+        pipeline._preview_callback.assert_called_once()
+        self.assertIsNone(pipeline._pipeline)
+        self.assertIsNone(pipeline._last_preview_frame)
+        pipeline.set_paused(True)
+        self.assertIsNone(pipeline._frozen_frame)
+
+    def test_preview_samples_finishing_during_teardown_cannot_cross_rebuild(self):
+        pipeline, capture, _recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._rebuild_pending = True
+        capture.set_state = mock.Mock()
+        pipeline._mark_capture_started = lambda: pipeline.stop(clear_rebuild_request=False)
+        sample = self.sample()
+        sink = SimpleNamespace(emit=lambda _name: sample, get_parent=lambda: capture)
+
+        with mock.patch("nvbroadcast.video.pipeline.GLib.timeout_add"):
+            pipeline._on_preview_sample(sink, pipeline._capture_generation)
+        self.assertFalse(pipeline._poll_teardown())
+        capture.set_state.assert_called_once_with(Gst.State.NULL)
+
+        pipeline._capture_generation += 1
+        pipeline._pipeline = SimpleNamespace()
+        pipeline.set_paused(True)
+        self.assertIsNone(pipeline._frozen_frame)
+
+    def test_paused_passthrough_and_gpu_record_frozen_frames(self):
+        frozen = bytes((1, 2, 3, 255)) * 4
+        duration = Gst.SECOND // 30
+        for callback in ("_on_preview_sample", "_on_effects_sample_gpu"):
+            with self.subTest(callback=callback):
+                pipeline, capture, _recorder = self.make_pipeline()
+                pipeline._running = True
+                pipeline._width = pipeline._height = 2
+                pipeline._vcam_appsrc = mock.Mock()
+                pipeline._frame_processor = mock.Mock()
+                latest = np.frombuffer(frozen, dtype=np.uint8).copy()
+                pipeline._latest_frame = latest
+                pipeline.set_paused(True)
+                latest.fill(0)
+                if callback == "_on_effects_sample_gpu":
+                    pipeline._frozen_yuy2 = b"\x20\x80\x20\x80" * 2
+
+                for i in range(2):
+                    sample = self.sample(600 * Gst.SECOND + 50_000_000 + i * duration)
+                    sink = SimpleNamespace(emit=lambda _name: sample, get_parent=lambda: capture)
+                    handler = getattr(pipeline, callback)
+                    self.assertEqual(handler(sink, pipeline._capture_generation), Gst.FlowReturn.OK)
+
+                pipeline._frame_processor.configure.assert_not_called()
+                self.assertEqual(pipeline._rec_appsrc.emit.call_count, 2)
+                for i, call in enumerate(pipeline._rec_appsrc.emit.call_args_list):
+                    signal, buffer = call.args
+                    pts = 50_000_000 + i * duration
+                    self.assertEqual(signal, "push-buffer")
+                    self.assertEqual((buffer.pts, buffer.dts, buffer.duration), (pts, pts, duration))
+                    self.assertEqual(buffer.extract_dup(0, buffer.get_size()), frozen)
+
+    def test_gpu_recording_uses_paused_preview_while_virtual_output_freezes(self):
+        pipeline, capture, _recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._width = pipeline._height = 2
+        pipeline._vcam_appsrc = mock.Mock()
+        processor = pipeline._frame_processor = mock.Mock()
+        processor.configure.return_value = True
+        processor.download_bgra.return_value = np.full((2, 2, 4), 19, dtype=np.uint8)
+        processor.download_yuy2.return_value = np.full(8, 12, dtype=np.uint8)
+        displayed = bytes((1, 2, 3, 255)) * 4
+        pipeline._latest_frame = displayed
+        pipeline.set_paused(True)
+        self.assertIsNone(pipeline._frozen_yuy2)
+        sample = self.sample()
+        sink = SimpleNamespace(emit=lambda _name: sample, get_parent=lambda: capture)
+
+        self.assertEqual(pipeline._on_effects_sample_gpu(sink, pipeline._capture_generation), Gst.FlowReturn.OK)
+
+        self.assertIsNotNone(pipeline._frozen_yuy2)
+        signal, buffer = pipeline._rec_appsrc.emit.call_args.args
+        self.assertEqual(signal, "push-buffer")
+        self.assertEqual(buffer.extract_dup(0, buffer.get_size()), displayed)
+
     def test_valid_clock_and_base_work_during_pending_playing_without_preroll_deadlock(self):
         pipeline, _capture, recorder = self.make_pipeline()
         recorder.get_state = mock.Mock(return_value=(

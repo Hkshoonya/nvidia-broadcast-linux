@@ -102,6 +102,7 @@ class VideoPipeline:
         self._frame_count = 0
         self._lock = threading.Lock()
         self._latest_frame = None
+        self._last_preview_frame = None
         self._running = False
         self._teardown_done = True
         self._throttle_acc = 0.0
@@ -570,13 +571,16 @@ class VideoPipeline:
 
     def set_paused(self, paused: bool):
         """Freeze/unfreeze video output. Camera stays on but output freezes."""
-        self._paused = paused
-        if paused:
-            with self._lock:
-                self._frozen_frame = self._latest_frame
-        else:
-            self._frozen_frame = None
-            self._frozen_yuy2 = None
+        with self._lock:
+            if paused:
+                frame = self._last_preview_frame
+                if frame is None:
+                    frame = self._latest_frame
+                self._frozen_frame = bytes(frame) if frame is not None else None
+            else:
+                self._frozen_frame = None
+                self._frozen_yuy2 = None
+            self._paused = paused
 
     def set_effects_active(self, active: bool):
         """Switch between passthrough (fast) and effects (processing) mode."""
@@ -899,8 +903,12 @@ class VideoPipeline:
             capture_time = self._capture_recording_time(
                 sample, appsink.get_parent(), capture_generation)
 
-            # Paused: keep draining the appsink but don't update the frame
+            # Keep the recorded video clock advancing while the preview is frozen.
             if self._paused:
+                frozen = self._frozen_frame
+                if frozen is not None and self._recording and self._rec_appsrc:
+                    self._push_recording_frame(
+                        frozen, sample.get_buffer().duration, capture_time=capture_time)
                 return Gst.FlowReturn.OK
 
             buf = sample.get_buffer()
@@ -975,8 +983,8 @@ class VideoPipeline:
             self._frame_count += 1
 
             # Paused: push frozen frame, skip all processing
-            if self._paused and self._frozen_frame:
-                output = self._frozen_frame
+            output = self._frozen_frame if self._paused else None
+            if output is not None:
                 appsrc = self._vcam_appsrc
                 if self._vcam_enabled and self._running:
                     if appsrc:
@@ -1057,10 +1065,18 @@ class VideoPipeline:
             buf_pts = buf.pts
             buf_duration = buf.duration
 
-            # Paused: replay the frozen output without touching the GPU.
-            if self._paused and self._frozen_yuy2 is not None:
-                self._push_yuy2_bytes(self._frozen_yuy2, buf_pts, buf_duration)
-                return Gst.FlowReturn.OK
+            # Replay the BGRA recording frame independently of virtual-camera output.
+            if self._paused:
+                frozen = self._frozen_frame
+                frozen_yuy2 = self._frozen_yuy2
+                if frozen_yuy2 is not None or (
+                    frozen is not None and not (self._vcam_enabled and self._vcam_appsrc)
+                ):
+                    if frozen_yuy2 is not None:
+                        self._push_yuy2_bytes(frozen_yuy2, buf_pts, buf_duration)
+                    if frozen is not None and self._recording and self._rec_appsrc:
+                        self._push_recording_frame(frozen, buf_duration, capture_time=capture_time)
+                    return Gst.FlowReturn.OK
 
             negotiated_size = None
             try:
@@ -1134,8 +1150,10 @@ class VideoPipeline:
                     with self._lock:
                         self._latest_frame = out_bgra
                     if self._recording and self._rec_appsrc:
+                        frozen = self._frozen_frame if self._paused else None
                         self._push_recording_frame(
-                            out_bgra.tobytes(), buf_duration, capture_time=capture_time
+                            frozen if frozen is not None else out_bgra.tobytes(),
+                            buf_duration, capture_time=capture_time,
                         )
 
                 appsrc = self._vcam_appsrc
@@ -1938,11 +1956,12 @@ class VideoPipeline:
         return self._vcam_enabled and not self._vcam_failed
 
     def _tick_preview(self) -> bool:
-        if self._pipeline is None:
-            self._preview_timer_id = 0
-            return False
-
         with self._lock:
+            capture = self._pipeline
+            if capture is None:
+                self._preview_timer_id = 0
+                return False
+            generation = self._capture_generation
             frame = self._latest_frame
             self._latest_frame = None
 
@@ -1953,7 +1972,9 @@ class VideoPipeline:
             return True
 
         # The GPU frame path stores a numpy BGRA array; the legacy path bytes.
-        if not isinstance(frame, (bytes, bytearray)):
+        if isinstance(frame, bytearray):
+            frame = bytes(frame)
+        elif not isinstance(frame, bytes):
             try:
                 frame = frame.tobytes()
             except AttributeError:
@@ -1970,6 +1991,11 @@ class VideoPipeline:
                 gbytes, self._width * 4,
             )
             self._preview_callback(texture)
+            with self._lock:
+                if (not self._paused and capture is self._pipeline
+                        and generation == self._capture_generation):
+                    # Pause View can snapshot the displayed frame between captures.
+                    self._last_preview_frame = frame
         except Exception as e:
             if self._frame_count < 5:
                 print(f"[NV Broadcast] Preview error: {e}")
@@ -2028,12 +2054,15 @@ class VideoPipeline:
 
             cap = self._pipeline
             vcam = self._vcam_pipeline
-            self._pipeline = None
+            with self._lock:
+                self._pipeline = None
+                self._latest_frame = None
+                self._last_preview_frame = None
+                self._frozen_frame = None
+                self._frozen_yuy2 = None
             self._vcam_pipeline = None
             self._vcam_appsrc = None
-            self._latest_frame = None
             self._pending_frame = None
-            self._frozen_frame = None
             self._last_good_yuy2 = None
             self._teardown_capture = cap
             self._teardown_vcam = vcam
@@ -2063,12 +2092,15 @@ class VideoPipeline:
             cap = self._pipeline if self._pipeline is not None else self._teardown_capture
             vcam = self._vcam_pipeline if self._vcam_pipeline is not None else self._teardown_vcam
 
-            self._pipeline = None
+            with self._lock:
+                self._pipeline = None
+                self._latest_frame = None
+                self._last_preview_frame = None
+                self._frozen_frame = None
+                self._frozen_yuy2 = None
             self._vcam_pipeline = None
             self._vcam_appsrc = None
-            self._latest_frame = None
             self._pending_frame = None
-            self._frozen_frame = None
             self._last_good_yuy2 = None
             self._teardown_capture = None
             self._teardown_vcam = None
@@ -2125,6 +2157,12 @@ class VideoPipeline:
             if vcam and not self._vcam_failed:
                 vcam.set_state(Gst.State.NULL)
         finally:
+            # A retiring streaming callback can publish while Stop drains it.
+            # Discard those buffers before another capture can reuse this object.
+            with self._lock:
+                self._latest_frame = None
+                self._frozen_frame = None
+                self._frozen_yuy2 = None
             self._teardown_done = True
         return False
 
