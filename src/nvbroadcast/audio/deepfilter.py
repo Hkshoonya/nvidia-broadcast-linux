@@ -165,7 +165,7 @@ class DeepFilterDenoiser:
     process_chunk accepts arbitrary block sizes (the live pipeline delivers
     ~1024 samples) and internally re-frames to 480-sample hops with a ring
     buffer, so every sample is denoised — no pass-through remainders.
-    Total added latency: one 10ms model hop plus up to 10ms of framing.
+    Fixed streaming delay: 30 ms of model delay plus 10 ms of output priming.
     """
 
     def __init__(self):
