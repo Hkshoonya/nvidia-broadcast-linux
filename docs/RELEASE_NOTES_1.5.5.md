@@ -217,6 +217,40 @@ physical camera/microphone latency or make expensive live effects run faster.
 Physical A/V and FPS acceptance on the final package remains pending; v1.5.5
 is still not published.
 
+## Tray startup and Beauty processing
+
+Set `nvbroadcast --minimized` in a desktop autostart command to start in the
+tray after setup. The window opens if the tray is unavailable or disappears.
+A second launch shows the running window. The reporter verified login startup,
+TeamSpeak virtual microphone output and a second launch on KDE Wayland.
+[#210](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/210),
+[#209](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/209)
+
+Beauty applies enhancement and edge darkening when fused processing falls
+back, and it follows the selected GPU when settings or profiles change.
+Generated tests on the RTX 3080 and RTX 5070 verified device switching and CPU
+fallback. The hair-edge and Relighting visual check is tracked separately.
+[#212](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/212),
+[#213](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/213),
+[#211](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/211)
+
+## Startup and microphone fixes
+
+On Linux, NVIDIA wheel libraries that need a dependency are retried after
+another library loads. Strict Snap startup checks sysfs for v4l2loopback and
+handles `lsmod` denial through the virtual-camera status path. Partial
+DeepFilterNet strengths now mix audio from the same point in time. Validation
+against the pinned model measured 40 ms for both signals, with full-strength
+output unchanged. Braden Conrad contributed these fixes.
+[#216](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/216),
+[#218](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/218),
+[#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)
+
+Source-install runtime verification skips inherited TensorFlow and Keras when
+MediaPipe tries an optional import. Runtime-local packages still resolve.
+MrElmida contributed the fix. Real Python startup tests cover the installed hook
+and the opt-out. [#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)
+
 ## Optional tooling stays separate
 
 The source tree also contains explicitly opted-in development work:
@@ -237,10 +271,10 @@ The source tree also contains explicitly opted-in development work:
   packages ([#60](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/60),
   [scope](PYTHON_SUPPLIER_INVENTORY.md)).
 - Private macOS bindings for the unsigned offline prototype do not replace the
-  default signed online PKG. The authenticated Flatpak CPU/x86_64 development
-  candidate retains its physical Wayland and public-distribution requirements
-  under [#95](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/95).
-  This release announces no new Flatpak or NixOS support.
+  default signed online PKG. The tested upstream
+  [Flatpak CPU/x86_64 preview](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/flatpak-cpu-preview-20261106)
+  is available separately with its own source, checksums and qualification.
+  NixOS packaging remains under review.
 - Snap revision promotion verifies exact release-tag provenance and captured
   revision IDs. Optional edge publication remains disabled by default and
   requires its own activation and credential qualification
@@ -264,6 +298,14 @@ scoped movement improvement; it does not establish a particular FPS, elimination
 of every delay or acceptance of the rebuilt final packages. The earlier x13
 recording result retains its scope because the Relighting correction leaves
 recording, capture timing and audio routing unchanged.
+
+A subsequent installed x14 candidate passed CPU/CUDA/CuPy and three normal
+restarts. Its visual test found hair-edge flicker and delayed lighting.
+On December 4 the owner confirmed a steady hair edge, responsive lighting
+and smooth movement in the combined source preview at the original
+720p / DocZeus / Ultra settings. The rebuilt installed package still needs
+the focused visual check.
+[#211](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/211)
 
 Before publication, record the frozen v1.5.5 commit and its actual package
 identities, current-head checks, dependency review, package source readback,
