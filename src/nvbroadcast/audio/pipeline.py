@@ -36,6 +36,8 @@ from nvbroadcast.audio.virtual_mic import (
 )
 from nvbroadcast.core.platform import IS_LINUX, IS_MACOS
 
+_MAX_CAPTURE_BLOCK_MS = 40
+
 
 @dataclass(frozen=True)
 class _OutputChunk:
@@ -89,9 +91,9 @@ class AudioPipeline:
         self._stereo_scratch: np.ndarray | None = None
         self._output_buffer_queue: queue.Queue[_OutputChunk | None] = queue.Queue(maxsize=64)
         self._output_queue_lock = threading.Lock()
-        # Match the nonloopback appsrc's 200 ms queue budget. Upstream DSP
-        # and downstream playback latency are outside this FIFO's budget.
-        self._output_queue_max_age_ns = 200_000_000
+        # Loopback playback already buffers in a pipe and the sound server.
+        # Allow brief scheduling jitter without retaining a second long FIFO.
+        self._output_queue_max_age_ns = 60_000_000
         self._output_worker: threading.Thread | None = None
         self._stop_output_worker = threading.Event()
         # Keep mic capture active by default. Some Pulse/PipeWire clients lock
@@ -167,7 +169,7 @@ class AudioPipeline:
         # (the denoiser still runs its fixed 10ms hops internally). 20ms
         # stays inside the pacat --latency-msec 40 output budget.
         try:
-            block_ms = max(5, min(40, int(
+            block_ms = max(5, min(_MAX_CAPTURE_BLOCK_MS, int(
                 os.getenv("NVBROADCAST_AUDIO_BLOCK_MS", "20"))))
         except ValueError:
             block_ms = 20
@@ -369,11 +371,24 @@ class AudioPipeline:
                 self._stereo_scratch = stereo
             stereo[0:2 * n:2] = mono
             stereo[1:2 * n:2] = mono
-            payload = memoryview(stereo)[:2 * n]
+            payload = memoryview(stereo)[:2 * n].cast("B")
+            remaining = payload
             try:
-                stdin.write(payload)
+                while remaining:
+                    written = stdin.write(remaining)
+                    if not written:
+                        raise BrokenPipeError("playback pipe made no progress")
+                    remaining = remaining[written:]
                 return f"wrote={payload.nbytes}"
             except (OSError, ValueError) as exc:
+                if remaining.nbytes % (2 * mono.itemsize):
+                    # Retire a pipe containing an unfinished stereo frame
+                    # before a following block can write to it.
+                    process.stdin = None
+                    try:
+                        stdin.close()
+                    except OSError:
+                        pass
                 return f"write-failed={exc.__class__.__name__}"
 
         if self._appsrc is None:
@@ -559,6 +574,20 @@ class AudioPipeline:
         except Exception:
             self._output_process = None
             return False
+
+        if IS_LINUX and self._output_process.stdin is not None:
+            # Linux may give the playback pipe tens of kilobytes of buffering.
+            # One maximum-sized capture block is sufficient for this handoff.
+            import fcntl
+
+            fd = self._output_process.stdin.fileno()
+            max_frames = (self._sample_rate * _MAX_CAPTURE_BLOCK_MS + 999) // 1000
+            max_bytes = max_frames * 2 * np.dtype(np.float32).itemsize
+            try:
+                if fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ) > max_bytes:
+                    fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, max_bytes)
+            except (AttributeError, OSError):
+                pass  # Older kernels and confined packages may deny resizing.
 
         time.sleep(0.1)
         if self._output_process.poll() is not None:
@@ -759,9 +788,10 @@ class AudioPipeline:
             except Exception:
                 pass
         finally:
+            stdin = process.stdin
             try:
-                if process.stdin is not None:
-                    process.stdin.close()
+                if stdin is not None:
+                    stdin.close()
             except OSError:
                 pass
             self._output_process = None
