@@ -118,6 +118,12 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         summary="Prevent accidental slider changes during page scrolling.",
         evidence=_pull_requests(199),
     ),
+    Contributor(
+        "Braden Conrad", "bconrad162", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Snap compatibility",),
+        summary="Detect v4l2loopback when strict confinement denies lsmod.",
+        evidence=_pull_requests(218),
+    ),
 )
 
 CONTRIBUTOR_GITHUB_LOGINS = frozenset(

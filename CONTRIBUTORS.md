@@ -171,6 +171,16 @@ Prevent accidental slider changes during page scrolling.
   propagation and added wheel, modifier, keyboard and drag regression checks
   ([#199](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/199)).
 
+### Braden Conrad ([@bconrad162](https://github.com/bconrad162))
+
+**Areas:** Snap compatibility.
+
+Detect v4l2loopback when strict confinement denies lsmod.
+
+- Detects the v4l2loopback module through sysfs and handles denied `lsmod`
+  execution during strict Snap startup
+  ([#218](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/218)).
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,

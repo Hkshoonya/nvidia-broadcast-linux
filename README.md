@@ -825,8 +825,10 @@ validated Whisper installer diagnosis;
 and safe failure recovery; [KadotyGamer](https://github.com/KadotyGamer) for
 Python 3.14 source installation and binding checks;
 [Mauricio Zaffari](https://github.com/mauriciozaffari) for CUDA detection with
-system-provided ONNX Runtime packages; and [JZomDev](https://github.com/JZomDev)
-for preventing accidental slider changes during page scrolling.
+system-provided ONNX Runtime packages; [JZomDev](https://github.com/JZomDev)
+for preventing accidental slider changes during page scrolling; and
+[Braden Conrad](https://github.com/bconrad162) for virtual camera detection
+under Snap confinement.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it
