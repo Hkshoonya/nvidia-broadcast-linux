@@ -63,6 +63,34 @@ class RecordingCaptureClockTests(unittest.TestCase):
         buffer = pipeline._rec_appsrc.emit.call_args.args[1]
         self.assertEqual(buffer.pts, 50_000_000)
 
+    def test_paused_effects_keep_recording_frozen_video_at_current_capture_time(self):
+        pipeline, capture, _recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._width = pipeline._height = 2
+        pipeline._vcam_appsrc = mock.Mock()
+        pipeline._effect_callback = mock.Mock()
+        frozen = bytes((1, 2, 3, 255)) * 4
+        pipeline._latest_frame = frozen
+        pipeline.set_paused(True)
+        duration = Gst.SECOND // 30
+
+        for offset in (50_000_000, 50_000_000 + duration):
+            sample = self.sample(600 * Gst.SECOND + offset)
+            sink = SimpleNamespace(emit=lambda _name: sample, get_parent=lambda: capture)
+            self.assertEqual(
+                pipeline._on_effects_sample(sink, pipeline._capture_generation), Gst.FlowReturn.OK)
+
+        pipeline._effect_callback.assert_not_called()
+        self.assertEqual(pipeline._vcam_appsrc.emit.call_count, 2)
+        self.assertEqual(pipeline._rec_appsrc.emit.call_count, 2)
+        for index, call in enumerate(pipeline._rec_appsrc.emit.call_args_list):
+            signal, buffer = call.args
+            expected_pts = 50_000_000 + index * duration
+            self.assertEqual(signal, "push-buffer")
+            self.assertEqual((buffer.pts, buffer.dts), (expected_pts, expected_pts))
+            self.assertEqual(buffer.duration, duration)
+            self.assertEqual(buffer.extract_dup(0, buffer.get_size()), frozen)
+
     def test_valid_clock_and_base_work_during_pending_playing_without_preroll_deadlock(self):
         pipeline, _capture, recorder = self.make_pipeline()
         recorder.get_state = mock.Mock(return_value=(

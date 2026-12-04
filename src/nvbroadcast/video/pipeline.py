@@ -987,6 +987,8 @@ class VideoPipeline:
                         appsrc.emit("push-buffer", vcam_buf)
                     else:
                         self._send_macos_virtual_camera_frame(output)
+                if self._recording and self._rec_appsrc:
+                    self._push_recording_frame(output, buf_duration, capture_time=capture_time)
                 return Gst.FlowReturn.OK
 
             # Background: kick off alpha inference (heavy, non-blocking)
