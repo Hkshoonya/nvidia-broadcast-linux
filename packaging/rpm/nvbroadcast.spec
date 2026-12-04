@@ -61,6 +61,8 @@ cp -r src pyproject.toml LICENSE NOTICE README.md CONTRIBUTORS.md \
     %{buildroot}/opt/nvbroadcast/
 install -Dm 755 scripts/install_runtime_variant.py \
     %{buildroot}/opt/nvbroadcast/scripts/install_runtime_variant.py
+install -Dm 644 scripts/setup_linux_native_runtime.py \
+    %{buildroot}/opt/nvbroadcast/scripts/setup_linux_native_runtime.py
 install -d %{buildroot}/opt/nvbroadcast/models
 cp -r data %{buildroot}/opt/nvbroadcast/
 cp -r configs %{buildroot}/opt/nvbroadcast/ 2>/dev/null || true
@@ -137,37 +139,7 @@ fi
 pkill -f '^/opt/nvbroadcast/\.venv/bin/python -m nvbroadcast(\.vcam_service)?( |$)' 2>/dev/null || true
 
 %post
-export PYTHONNOUSERSITE=1
-RUNTIME_VARIANT="cpu"
-case "$(uname -m)" in
-  x86_64|amd64)
-    if command -v nvidia-smi >/dev/null 2>&1; then
-      RUNTIME_VARIANT="cuda"
-    fi
-    ;;
-esac
-
-install_runtime() {
-  rm -rf -- /opt/nvbroadcast/.venv || return
-  python3 -m venv /opt/nvbroadcast/.venv --system-site-packages || return
-  # Bootstrap the trust-store fix from the PSF-published wheel hash before resolving packages.
-  /opt/nvbroadcast/.venv/bin/pip install --upgrade --no-deps "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70" -q || return
-  /opt/nvbroadcast/.venv/bin/pip install --upgrade "pip>=26.2.2" "setuptools>=84.1.0" "certifi>=2026.10.19" wheel -q || return
-  /opt/nvbroadcast/.venv/bin/python /opt/nvbroadcast/scripts/install_runtime_variant.py \
-    --project /opt/nvbroadcast --variant "$1" --meeting-backends faster
-}
-
-if ! install_runtime "$RUNTIME_VARIANT"; then
-  if [ "$RUNTIME_VARIANT" != "cuda" ]; then
-    exit 1
-  fi
-  echo "NV Broadcast: CUDA runtime failed; recreating clean CPU environment."
-  RUNTIME_VARIANT="cpu"
-  if ! install_runtime "$RUNTIME_VARIANT"; then
-    echo "NV Broadcast: CPU runtime setup failed; installation cannot complete." >&2
-    exit 1
-  fi
-fi
+python3 /opt/nvbroadcast/scripts/setup_linux_native_runtime.py /opt/nvbroadcast || exit $?
 
 # pip's local project build can leave metadata beside package-owned sources.
 rm -rf -- /opt/nvbroadcast/build /opt/nvbroadcast/src/nvbroadcast.egg-info
