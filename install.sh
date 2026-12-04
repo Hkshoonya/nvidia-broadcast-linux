@@ -692,7 +692,17 @@ create_virtual_environment() {
     # the runtime; mediapipe imports them opportunistically and TensorFlow's
     # bundled OpenSSL breaks the system cryptography package.
     local venv_site
-    venv_site="$("$VENV_DIR/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')"
+    venv_site="$("$VENV_DIR/bin/python" -I -c '
+from pathlib import Path
+import sys
+import sysconfig
+
+candidate = Path(sys.argv[1]).resolve()
+site = Path(sysconfig.get_path("purelib")).resolve()
+if Path(sys.prefix).resolve() != candidate or not site.is_relative_to(candidate):
+    raise SystemExit("The candidate site-packages directory is outside its runtime.")
+print(site)
+' "$VENV_DIR")"
     cp "$SCRIPT_DIR/scripts/_nvbroadcast_hide_system_ml.py" "$venv_site/"
     echo "import _nvbroadcast_hide_system_ml" > "$venv_site/_nvbroadcast_hide_system_ml.pth"
     echo "Created virtual environment"
