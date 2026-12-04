@@ -24,6 +24,10 @@ canonical, hash-pinned pure-Python wheels. The Nix test hooks take their tests
 from separately pinned source archives for the exact same releases and keep
 the existing network exclusions. These build tools stay outside the finished
 app's dependencies.
+The python-discovery suite uses a test-only ownership fixture for the single-UID
+Nix Linux sandbox. Host root is unmapped inside this sandbox. The fixture
+normalizes only the sandbox root inode for the upstream cache tests and leaves
+the installed wheel and its nested-directory checks intact.
 Before compilation, a separate mandatory Nix evaluation checks the actual
 wheel and test source identities and their direct dependency versions. It
 rejects stale inputs and incompatible dependency selections. The full hosted

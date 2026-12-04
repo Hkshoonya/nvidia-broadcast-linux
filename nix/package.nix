@@ -129,7 +129,12 @@ let
       src = pinnedBuildTool "python-discovery";
       build-system = [ ];
       dependencies = [ final.filelock ];
-      preCheck = buildToolPreCheck "python-discovery";
+      preCheck = buildToolPreCheck "python-discovery" + ''
+        stat -c 'python-discovery test path %n: uid=%u mode=%a' / "$NIX_BUILD_TOP"
+        cat /proc/self/uid_map
+        printf '\n' >> tests/conftest.py
+        cat ${./python-discovery-test-sandbox.py} >> tests/conftest.py
+      '';
       postCheck = "cd ..";
       nativeCheckInputs = old.nativeCheckInputs ++ (with final; [ packaging setuptools typing-extensions ])
         ++ [ (final.toPythonModule (vermin.override { python3Packages = final; })) ];
