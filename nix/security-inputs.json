@@ -1,0 +1,100 @@
+{
+  "schemaVersion": 1,
+  "reviewedAt": "2026-11-03",
+  "scope": "Exact canonical PyPI inputs for current application requirements; Nix build and installed-runtime qualification are separate.",
+  "packages": {
+    "pillow": {
+      "version": "13.0.0",
+      "url": "https://files.pythonhosted.org/packages/ce/a4/9cc30690a394a8305e8be4c9036aa16d0dfddadd09079860b582f562496d/pillow-13.0.0.tar.gz",
+      "hash": "sha256-zc0bolgXj3NW10FwyagbpOq2pdVXSLxAKloqb+a+NRA=",
+      "sha256": "cdcd1ba258178f7356d74170c9a81ba4eab6a5d55748bc402a5a2a6fe6be3510",
+      "metadata": "https://pypi.org/pypi/pillow/13.0.0/json"
+    },
+    "certifi": {
+      "version": "2026.10.19",
+      "url": "https://files.pythonhosted.org/packages/a6/bd/1436c50cc46699de0230fbaacc1d1de7bfec413176099949e9d5112e88f2/certifi-2026.10.19.tar.gz",
+      "hash": "sha256-A1wehVcrFBvxw6Pv8OM6jrdJF1IvJVkHX/jS/qeAoa4=",
+      "sha256": "035c1e85572b141bf1c3a3eff0e33a8eb74917522f2559075ff8d2fea780a1ae",
+      "metadata": "https://pypi.org/pypi/certifi/2026.10.19/json"
+    },
+    "filelock": {
+      "version": "4.2.1",
+      "url": "https://files.pythonhosted.org/packages/d5/98/771d8ca889f220d7d7e352addf500666368f0fd081c6080a83767580c6e4/filelock-4.2.1.tar.gz",
+      "hash": "sha256-xMk3zKwqgTzuRI5mKlY2bPs3TA+HAudfKVxBLMHF1aM=",
+      "sha256": "c4c937ccac2a813cee448e662a56366cfb374c0f8702e75f295c412cc1c5d5a3",
+      "metadata": "https://pypi.org/pypi/filelock/4.2.1/json"
+    },
+    "urllib3": {
+      "version": "2.8.0",
+      "url": "https://files.pythonhosted.org/packages/e3/05/b17359e1cefb4f909b5e40b1b90a496d987258916dbbf88e842c729f510e/urllib3-2.8.0.tar.gz",
+      "hash": "sha256-Y78urUyHlCbr8i7yp4HutKo7SueYoENVBvhof9W7m2M=",
+      "sha256": "63bf2ead4c879426ebf22ef2a781eeb4aa3b4ae798a0435506f8687fd5bb9b63",
+      "metadata": "https://pypi.org/pypi/urllib3/2.8.0/json"
+    },
+    "setuptools": {
+      "version": "84.1.0",
+      "url": "https://files.pythonhosted.org/packages/18/02/b4bbb90f8f29e334898ff45c6d9b1fffaa6f378017052b3023a06262b5f7/setuptools-84.1.0-py3-none-any.whl",
+      "hash": "sha256-UjFonGrIFWzRVc+5jD/W+yUsPn6b09eLZNPFXxMmJMk=",
+      "sha256": "5231689c6ac8156cd155cfb98c3fd6fb252c3e7e9bd3d78b64d3c55f132624c9",
+      "metadata": "https://pypi.org/pypi/setuptools/84.1.0/json"
+    }
+  },
+  "nixpkgsRevision": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
+  "python": {
+    "version": "3.13.18",
+    "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",
+    "sha256": "abb0102e6d4ae027509bcb82327d9dd85515b44a3ba8ad538cfc5e9847029f68",
+    "hash": "sha256-q7AQLm1K4CdQm8uCMn2d2FUVtEo7qK1TjPxemEcCn2g=",
+    "release": "https://www.python.org/downloads/release/python-31318/"
+  },
+  "tlsFixture": {
+    "url": "https://raw.githubusercontent.com/python/cpython/0d4bd512fc429e3d4eacdd113c975e161f21644d/Lib/test/certdata/distrusted.zip",
+    "sha256": "8a9874e20b8583e80e9d7d6c82ea566c22d50458a93bfef6400d70dde132a053"
+  },
+  "certifiBundleSha256": "50f79f98dac192b20dbf73f35c56f0b0c557ab267ff5199d1117cc1180b70785",
+  "rejectedRootDerSha256": [
+    "86a1ecba089c4a8d3bbe2734c612ba341d813e043cf9e8a862cd5c57a36bbe6b"
+  ],
+  "faceModel": {
+    "url": "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/latest/face_landmarker.task",
+    "sha256": "64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff"
+  },
+  "buildTools": {
+    "virtualenv": {
+      "version": "21.15.14",
+      "url": "https://files.pythonhosted.org/packages/7e/71/1c7c4f72f4df10ef3cfe443631cdc0bae881a8abcb6bc87f2f442113dbd8/virtualenv-21.15.14-py3-none-any.whl",
+      "hash": "sha256-gWUD14JqImmrwD9/DdSP/Ttj2xlYp6PL7qWnDdf+D/E=",
+      "sha256": "816503d7826a2269abc03f7f0dd48ffd3b63db1958a7a3cbeea5a70dd7fe0ff1",
+      "metadata": "https://pypi.org/pypi/virtualenv/21.15.14/json",
+      "requiresDist": [
+        "distlib<1,>=0.4.3",
+        "filelock<5,>=3.24.2; python_version >= \"3.10\"",
+        "filelock<=3.19.1,>=3.19.1; python_version < \"3.10\"",
+        "packaging>=26.3",
+        "platformdirs<5,>=4.4",
+        "python-discovery>=1.6.1",
+        "typing-extensions>=4.16; python_version < \"3.11\""
+      ],
+      "testSource": {
+        "url": "https://files.pythonhosted.org/packages/20/e2/3f823c1394acf9e22d1f0e700d0edf3398209e99c04f69bcd50c279913ea/virtualenv-21.15.14.tar.gz",
+        "hash": "sha256-bG56r4gGR2fHXDKp35LqpCXO5dtMwhyvAxp42JN11X8=",
+        "sha256": "6c6e7aaf88064767c75c32a9df92eaa425cee5db4cc21caf031a78d89375d57f"
+      }
+    },
+    "python-discovery": {
+      "version": "1.9.10",
+      "url": "https://files.pythonhosted.org/packages/e7/2d/2ad82a254f697b28910aa18f461ad417c900e49d66c057b8cc8fcc72746c/python_discovery-1.9.10-py3-none-any.whl",
+      "hash": "sha256-xYpL26NHqJDbMqLXFQJap0RUNt3dEXYU8Rmd4Ao9BLk=",
+      "sha256": "c58a4bdba347a890db32a2d715025aa7445436dddd117614f1199de00a3d04b9",
+      "metadata": "https://pypi.org/pypi/python-discovery/1.9.10/json",
+      "requiresDist": [
+        "filelock>=3.16.1"
+      ],
+      "testSource": {
+        "url": "https://files.pythonhosted.org/packages/ff/70/524200ff00d059fc41c264af018c275bbd7619ddf01698655acc50e989ee/python_discovery-1.9.10.tar.gz",
+        "hash": "sha256-BIQiquTK2od3SIyZJfZT5oMRMAFvoICdbgf6LIffXdE=",
+        "sha256": "048422aae4cada8777488c9925f653e6831130016fa0809d6e07fa2c87df5dd1"
+      }
+    }
+  }
+}
