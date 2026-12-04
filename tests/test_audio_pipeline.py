@@ -326,16 +326,16 @@ class VirtualMicConsumerCountTests(unittest.TestCase):
 
 
 class DeepFilterStreamingParityTests(unittest.TestCase):
-    """The ring-buffer rewrite of process_chunk must be sample-exact with
-    the original concatenate-based streaming logic."""
+    """The ring buffer must be sample-exact with a simple FIFO reference."""
 
     @staticmethod
     def _reference(session, blocks, intensity, hop, state_size):
-        """Original algorithm (np.concatenate streaming) as the oracle."""
+        """Use concatenation and a plain FIFO as an independent reference."""
         state = np.zeros(state_size, dtype=np.float32)
         in_buf = np.zeros(0, dtype=np.float32)
         out_buf = np.zeros(hop, dtype=np.float32)
-        prev_dry = np.zeros(hop, dtype=np.float32)
+        # The pinned wet model delays audio by three hops before output priming.
+        dry_history = [np.zeros(hop, dtype=np.float32) for _ in range(3)]
         outputs = []
         for block in blocks:
             in_buf = np.concatenate((in_buf, block.astype(np.float32)))
@@ -343,10 +343,11 @@ class DeepFilterStreamingParityTests(unittest.TestCase):
                 frame = in_buf[:hop]
                 in_buf = in_buf[hop:]
                 enhanced, state, _ = session(frame, state)
+                delayed_dry = dry_history.pop(0)
+                dry_history.append(frame)
                 if intensity < 1.0:
                     enhanced = (intensity * enhanced
-                                + (1.0 - intensity) * prev_dry)
-                prev_dry = frame
+                                + (1.0 - intensity) * delayed_dry)
                 out_buf = np.concatenate((out_buf, enhanced))
             n = len(block)
             if len(out_buf) < n:
