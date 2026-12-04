@@ -1,4 +1,4 @@
-name: Verify retained v1.5.5 ARM64 Snap
+name: Verify retained v1.5.5 ARM64 Snap upgrade
 
 on:
   workflow_dispatch:
@@ -28,7 +28,24 @@ jobs:
           path: ${{ runner.temp }}/arm64-snap
           digest-mismatch: error
 
-      - name: Install exact ARM64 Snap and verify its strict device plugs
+      - name: Seed settings through the published ARM64 Snap
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo snap install nvbroadcast --channel=stable
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = '1.5.4 191'
+          sudo snap connect nvbroadcast:camera
+          sudo snap connect nvbroadcast:audio-record
+          common="$HOME/snap/nvbroadcast/common"
+          install -d -m 0700 "$common/arm64-qualification"
+          install -m 0600 scripts/verify_arm64_snap_settings.py "$common/arm64-qualification/settings.py"
+          snap run --shell nvbroadcast -c '
+            set -eu
+            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
+              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" seed
+          '
+
+      - name: Upgrade to the exact candidate and check settings and strict device plugs
         run: |
           set -euo pipefail
           test "$(uname -m)" = aarch64
@@ -36,9 +53,14 @@ jobs:
           test "$(stat -c '%s' "$snap_path")" = 275566592
           printf '%s  %s\n' d6c1b7814e1ee69a3d59a9d59ede6114b9e257be03782f4a5d0186384e0e1729 "$snap_path" | sha256sum -c -
           sudo snap install --dangerous "$snap_path"
-          sudo snap connect nvbroadcast:camera
-          sudo snap connect nvbroadcast:audio-record
-          snap run --shell nvbroadcast -c 'snapctl is-connected camera && snapctl is-connected audio-record'
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2}')" = '1.5.5'
+          snap run --shell nvbroadcast -c '
+            set -eu
+            snapctl is-connected camera
+            snapctl is-connected audio-record
+            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
+              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" verify
+          '
 
       - name: Run genuine CPU and face inference under the Snap profile
         run: |
@@ -82,3 +104,16 @@ jobs:
 
       - name: Record and decode generated audio and video in strict confinement
         run: timeout 90s snap run nvbroadcast --recording-smoke
+
+      - name: Roll back to the Store revision and check its settings
+        run: |
+          set -euo pipefail
+          sudo snap revert nvbroadcast --revision=191
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = '1.5.4 191'
+          snap run --shell nvbroadcast -c '
+            set -eu
+            snapctl is-connected camera
+            snapctl is-connected audio-record
+            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
+              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" verify
+          '
