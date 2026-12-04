@@ -5,6 +5,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import time
 
 import cv2
 import mediapipe
@@ -28,7 +29,14 @@ def main():
     architecture = platform.machine()
     assert architecture in {"aarch64", "arm64"}
     assert os.environ["SNAP_VERSION"] == "1.5.5"
-    profile = Path("/proc/self/attr/current").read_text().strip()
+    common = Path(os.environ["SNAP_USER_COMMON"])
+    handoff = common / "arm64-qualification"
+    (handoff / "verify.pid").write_text(str(os.getpid()))
+    label_receipt = handoff / "verified-apparmor"
+    deadline = time.monotonic() + 20
+    while not label_receipt.is_file() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    profile = label_receipt.read_text().strip()
     assert profile == "snap.nvbroadcast.nvbroadcast (enforce)", profile
     snap_root = Path(os.environ["SNAP"]).resolve(strict=True)
     for module in (cv2, mediapipe, onnxruntime, autoframe, face_landmarks):
@@ -36,7 +44,6 @@ def main():
         assert origin.is_relative_to(snap_root), (module.__name__, origin)
     assert onnxruntime.__version__ == "1.24.4"
 
-    common = Path(os.environ["SNAP_USER_COMMON"])
     model = common / "models/face_landmarker.task"
     detector_model = common / "models/blaze_face_short_range.tflite"
     portrait = common / "arm64-qualification/portrait.jpg"

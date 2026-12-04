@@ -63,7 +63,22 @@ jobs:
             export MPLBACKEND=Agg OMP_NUM_THREADS=1
             exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
               "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/verify.py"
-          '
+          ' &
+          child=$!
+          trap 'kill "$child" 2>/dev/null || true' EXIT
+          qualified="$common/arm64-qualification"
+          for _ in {1..75}; do
+            test -s "$qualified/verify.pid" && break
+            kill -0 "$child"
+            sleep 0.2
+          done
+          pid=$(cat "$qualified/verify.pid")
+          [[ "$pid" =~ ^[1-9][0-9]*$ ]]
+          profile=$(sudo cat "/proc/$pid/attr/current")
+          test "$profile" = 'snap.nvbroadcast.nvbroadcast (enforce)'
+          printf '%s\n' "$profile" > "$qualified/verified-apparmor"
+          wait "$child"
+          trap - EXIT
 
       - name: Record and decode generated audio and video in strict confinement
         run: timeout 90s snap run nvbroadcast --recording-smoke
