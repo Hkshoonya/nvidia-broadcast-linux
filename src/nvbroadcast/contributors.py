@@ -120,9 +120,9 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
     ),
     Contributor(
         "Braden Conrad", "bconrad162", tier=ContributionTier.CONTRIBUTOR,
-        areas=("Snap compatibility",),
-        summary="Detect v4l2loopback when strict confinement denies lsmod.",
-        evidence=_pull_requests(218),
+        areas=("Snap compatibility", "CUDA runtime", "Audio processing"),
+        summary="Snap module detection, CUDA library loading, and DeepFilterNet timing.",
+        evidence=_pull_requests(216, 218, 219),
     ),
 )
 

@@ -827,8 +827,8 @@ Python 3.14 source installation and binding checks;
 [Mauricio Zaffari](https://github.com/mauriciozaffari) for CUDA detection with
 system-provided ONNX Runtime packages; [JZomDev](https://github.com/JZomDev)
 for preventing accidental slider changes during page scrolling; and
-[Braden Conrad](https://github.com/bconrad162) for virtual camera detection
-under Snap confinement.
+[Braden Conrad](https://github.com/bconrad162) for Snap virtual camera detection,
+CUDA library loading and DeepFilterNet strength alignment.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it

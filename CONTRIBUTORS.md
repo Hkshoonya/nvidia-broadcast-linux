@@ -173,13 +173,17 @@ Prevent accidental slider changes during page scrolling.
 
 ### Braden Conrad ([@bconrad162](https://github.com/bconrad162))
 
-**Areas:** Snap compatibility.
+**Areas:** Snap compatibility, CUDA runtime, Audio processing.
 
-Detect v4l2loopback when strict confinement denies lsmod.
+Snap module detection, CUDA library loading, and DeepFilterNet timing.
 
 - Detects the v4l2loopback module through sysfs and handles denied `lsmod`
   execution during strict Snap startup
   ([#218](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/218)).
+- Retries wheel library loads after dependencies become available
+  ([#216](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/216)).
+- Aligns dry and filtered audio in the DeepFilterNet strength blend
+  ([#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)).
 
 ## Other Community Contributions
 
