@@ -171,6 +171,30 @@ Prevent accidental slider changes during page scrolling.
   propagation and added wheel, modifier, keyboard and drag regression checks
   ([#199](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/199)).
 
+### Braden Conrad ([@bconrad162](https://github.com/bconrad162))
+
+**Areas:** Snap compatibility, CUDA runtime, Audio processing.
+
+Snap module detection, CUDA library loading, and DeepFilterNet timing.
+
+- Detects the v4l2loopback module through sysfs and handles denied `lsmod`
+  execution during strict Snap startup
+  ([#218](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/218)).
+- Retries wheel library loads after dependencies become available
+  ([#216](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/216)).
+- Aligns dry and filtered audio in the DeepFilterNet strength blend
+  ([#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)).
+
+### MrElmida ([@MrElmida](https://github.com/MrElmida))
+
+**Areas:** Source installation.
+
+Keep distro TensorFlow out of source-install runtimes.
+
+- Diagnosed a source-install verification failure involving distro TensorFlow
+  and OpenSSL, then isolated the runtime from inherited TensorFlow and Keras
+  packages ([#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)).
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,

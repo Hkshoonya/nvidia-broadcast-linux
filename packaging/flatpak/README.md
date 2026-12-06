@@ -2,10 +2,10 @@
 
 This directory prepares an upstream Flatpak build without making it part of a
 stable release. The current manifest is an `x86_64`, CPU ONNX Runtime baseline
-for sandbox and integration testing. It is an upstream development build. The intended first distribution is a
-reviewed CPU/x86_64 bundle from this project; desktop acceptance and authenticated
-publication still gate that release. It is not a Flathub submission. See
-[DISTRIBUTION.md](DISTRIBUTION.md) for the exact scope and current policy review.
+for sandbox and integration testing. The first independently reviewed and
+desktop-tested bundle is available as the
+[upstream CPU preview](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/flatpak-cpu-preview-20261106).
+See [DISTRIBUTION.md](DISTRIBUTION.md) for distribution scope and policy.
 
 ## What is included
 

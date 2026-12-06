@@ -118,6 +118,18 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         summary="Prevent accidental slider changes during page scrolling.",
         evidence=_pull_requests(199),
     ),
+    Contributor(
+        "Braden Conrad", "bconrad162", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Snap compatibility", "CUDA runtime", "Audio processing"),
+        summary="Snap module detection, CUDA library loading, and DeepFilterNet timing.",
+        evidence=_pull_requests(216, 218, 219),
+    ),
+    Contributor(
+        "MrElmida", "MrElmida", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Source installation",),
+        summary="Keep distro TensorFlow out of source-install runtimes.",
+        evidence=_pull_requests(221),
+    ),
 )
 
 CONTRIBUTOR_GITHUB_LOGINS = frozenset(

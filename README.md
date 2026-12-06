@@ -385,6 +385,12 @@ package-manager upgrade is not safe on those versions.
 
 Packaged releases are intended to include the local meeting transcription runtime. Source installs from this repo can still use the in-app runtime installer flow for optional components.
 
+### Linux — Flatpak CPU Preview
+
+The [x86_64 CPU preview](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/flatpak-cpu-preview-20261106)
+includes an install guide, SHA-256 checksums, and the tested desktop scope.
+Install new preview bundles manually to update.
+
 ### Linux Installer Details
 
 The installer:
@@ -536,10 +542,9 @@ model loader opening it. The hash check does not prevent that race.
 nvbroadcast          # Launch GUI (first time: setup wizard)
 ```
 
-Development source for the next maintenance release also supports
-`nvbroadcast --minimized`. For a desktop autostart entry, append `--minimized`
-to its `Exec` command. This option is not included in the v1.5.4 packages or
-the frozen v1.5.5 candidate.
+v1.5.5 adds `nvbroadcast --minimized` for tray startup. For a desktop autostart
+entry, append `--minimized` to its `Exec` command. The published v1.5.4 packages
+predate this option.
 The saved automatic-start setting still controls broadcasting. First-run setup
 always opens normally. If a tray host is not available within 30 seconds, the
 window opens; it also opens if the tray disappears while startup-hidden.
@@ -811,7 +816,8 @@ Found a bug? [Open an issue](https://github.com/Hkshoonya/nvidia-broadcast-linux
 - [x] Performance overlay (FPS, GPU usage) *(v0.3.0)*
 - [x] GStreamer NVDEC/NVENC hardware codec pipeline *(v0.3.0)*
 - [ ] NVIDIA Maxine SDK integration
-- [ ] Flatpak packaging
+- [x] [Upstream x86_64 CPU Flatpak preview](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/flatpak-cpu-preview-20261106)
+- [ ] Broader Flatpak platform and GPU support
 - [x] Snap packaging
 
 ### Recognized Contributors
@@ -832,8 +838,12 @@ validated Whisper installer diagnosis;
 and safe failure recovery; [KadotyGamer](https://github.com/KadotyGamer) for
 Python 3.14 source installation and binding checks;
 [Mauricio Zaffari](https://github.com/mauriciozaffari) for CUDA detection with
-system-provided ONNX Runtime packages; and [JZomDev](https://github.com/JZomDev)
-for preventing accidental slider changes during page scrolling.
+system-provided ONNX Runtime packages; [JZomDev](https://github.com/JZomDev)
+for preventing accidental slider changes during page scrolling;
+[Braden Conrad](https://github.com/bconrad162) for Snap virtual camera detection,
+CUDA library loading and DeepFilterNet strength alignment; and
+[MrElmida](https://github.com/MrElmida) for isolating source installations from
+distro TensorFlow.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it
