@@ -150,6 +150,83 @@ class RecordingCaptureClockTests(unittest.TestCase):
         pipeline.set_paused(True)
         self.assertIsNone(pipeline._frozen_frame)
 
+    def test_paused_recording_keeps_displayed_pixels_across_effects_rebuilds(self):
+        pipeline, capture, recorder = self.make_pipeline()
+        pipeline._running = True
+        pipeline._effects_active = True
+        pipeline._vcam_enabled = False
+        pipeline._width = pipeline._height = 2
+        pipeline._preview_callback = mock.Mock()
+        displayed = bytes((1, 2, 3, 255)) * 4
+        pipeline._latest_frame = displayed
+        pipeline._tick_preview()
+        pipeline.set_paused(True)
+        capture.set_state = mock.Mock()
+
+        def rebuild_capture(vcam_enabled):
+            self.assertFalse(vcam_enabled)
+            pipeline._capture_generation += 1
+            pipeline._pipeline = SimpleNamespace(
+                get_clock=capture.get_clock, get_base_time=capture.get_base_time,
+                set_state=mock.Mock(),
+            )
+
+        def deliver(handler, offset):
+            sample = self.sample(600 * Gst.SECOND + offset)
+            sink = SimpleNamespace(emit=lambda _name: sample,
+                                   get_parent=lambda: pipeline._pipeline)
+            self.assertEqual(handler(sink, pipeline._capture_generation), Gst.FlowReturn.OK)
+
+        deliver(pipeline._on_effects_sample, 50_000_000)
+        with mock.patch.object(pipeline, "build", side_effect=rebuild_capture), \
+             mock.patch("nvbroadcast.video.pipeline.GLib.timeout_add", return_value=17):
+            for enabled, offset in ((False, 100_000_000), (True, 150_000_000)):
+                pipeline.set_effects_active(enabled)
+                self.assertTrue(pipeline._rebuild_pipeline())
+                self.assertFalse(pipeline._poll_teardown())
+                self.assertFalse(pipeline._rebuild_pipeline())
+                self.assertIs(pipeline._recording_pipeline, recorder)
+                self.assertFalse(pipeline._capture_started)
+                handler = pipeline._on_effects_sample if enabled else pipeline._on_preview_sample
+                deliver(handler, offset)
+                self.assertTrue(pipeline._capture_started)
+
+        pipeline.set_paused(False)
+        self.assertIsNone(pipeline._frozen_frame)
+        deliver(pipeline._on_effects_sample, 200_000_000)
+
+        buffers = [call.args[1] for call in pipeline._rec_appsrc.emit.call_args_list]
+        self.assertEqual([buf.pts for buf in buffers],
+                         [50_000_000, 100_000_000, 150_000_000, 200_000_000])
+        self.assertEqual([buf.extract_dup(0, buf.get_size()) for buf in buffers],
+                         [displayed] * 3 + [bytes((10, 20, 30, 255)) * 4])
+
+    def test_paused_recording_snapshot_clears_on_camera_or_resolution_reconfiguration(self):
+        for source, width in (("/dev/video2", 2), ("/dev/video0", 4)):
+            with self.subTest(source=source, width=width):
+                pipeline, _capture, _recorder = self.make_pipeline()
+                candidates = [{"format": "raw"}]
+                with mock.patch("nvbroadcast.video.virtual_camera.camera_capture_candidates",
+                                return_value=candidates):
+                    pipeline.configure("/dev/video0", "/dev/video10", width=2, height=2)
+                    pipeline._latest_frame = bytes((1, 2, 3, 255)) * 4
+                    pipeline.set_paused(True)
+                    pipeline.configure(source, "/dev/video10", width=width, height=2)
+                self.assertIsNone(pipeline._frozen_frame)
+
+    def test_user_stop_clears_paused_recording_snapshot(self):
+        pipeline, capture, _recorder = self.make_pipeline()
+        capture.set_state = mock.Mock()
+        pipeline._latest_frame = bytes((1, 2, 3, 255)) * 4
+        pipeline.set_paused(True)
+        pipeline._rebuild_pending = True
+        with mock.patch("nvbroadcast.video.pipeline.GLib.timeout_add"), \
+             mock.patch.object(pipeline, "stop_recording") as stop_recording:
+            pipeline.stop()
+            self.assertFalse(pipeline._poll_teardown())
+        stop_recording.assert_called_once_with(wait=False)
+        self.assertIsNone(pipeline._frozen_frame)
+
     def test_paused_passthrough_and_gpu_record_frozen_frames(self):
         frozen = bytes((1, 2, 3, 255)) * 4
         duration = Gst.SECOND // 30

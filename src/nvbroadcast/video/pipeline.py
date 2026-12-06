@@ -308,6 +308,13 @@ class VideoPipeline:
                   width=DEFAULT_WIDTH, height=DEFAULT_HEIGHT,
                   fps=DEFAULT_FPS, output_format="YUY2",
                   effects_fps=30, prefer_hw_decode: bool = False):
+        capture_key = (source_device, width, height, fps)
+        if self._capture_cache_key is not None and capture_key != self._capture_cache_key:
+            with self._lock:
+                self._latest_frame = None
+                self._last_preview_frame = None
+                self._frozen_frame = None
+                self._frozen_yuy2 = None
         self._source_device = source_device
         self._vcam_device = vcam_device
         self._width = width
@@ -319,7 +326,7 @@ class VideoPipeline:
         self._capture_candidate_index = 0
         self._capture_retry_pending = False
         self._capture_started = False
-        self._capture_cache_key = (source_device, width, height, fps)
+        self._capture_cache_key = capture_key
         from nvbroadcast.core.platform import IS_MACOS
         if IS_MACOS:
             self._capture_candidates = [{
@@ -906,9 +913,11 @@ class VideoPipeline:
             # Keep the recorded video clock advancing while the preview is frozen.
             if self._paused:
                 frozen = self._frozen_frame
-                if frozen is not None and self._recording and self._rec_appsrc:
-                    self._push_recording_frame(
-                        frozen, sample.get_buffer().duration, capture_time=capture_time)
+                if frozen is not None:
+                    self._mark_capture_started()
+                    if self._recording and self._rec_appsrc:
+                        self._push_recording_frame(
+                            frozen, sample.get_buffer().duration, capture_time=capture_time)
                 return Gst.FlowReturn.OK
 
             buf = sample.get_buffer()
@@ -1072,6 +1081,7 @@ class VideoPipeline:
                 if frozen_yuy2 is not None or (
                     frozen is not None and not (self._vcam_enabled and self._vcam_appsrc)
                 ):
+                    self._mark_capture_started()
                     if frozen_yuy2 is not None:
                         self._push_yuy2_bytes(frozen_yuy2, buf_pts, buf_duration)
                     if frozen is not None and self._recording and self._rec_appsrc:
@@ -2058,7 +2068,10 @@ class VideoPipeline:
                 self._pipeline = None
                 self._latest_frame = None
                 self._last_preview_frame = None
-                self._frozen_frame = None
+                # The recorder outlives a mode rebuild on the same capture.
+                # Its displayed pause snapshot is independent of the old graph.
+                if not (self._rebuild_pending and self._recording and self._paused):
+                    self._frozen_frame = None
                 self._frozen_yuy2 = None
             self._vcam_pipeline = None
             self._vcam_appsrc = None
@@ -2161,7 +2174,8 @@ class VideoPipeline:
             # Discard those buffers before another capture can reuse this object.
             with self._lock:
                 self._latest_frame = None
-                self._frozen_frame = None
+                if not (self._rebuild_pending and self._recording and self._paused):
+                    self._frozen_frame = None
                 self._frozen_yuy2 = None
             self._teardown_done = True
         return False
