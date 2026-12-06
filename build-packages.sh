@@ -115,6 +115,8 @@ CTRL
         "$PKG_DIR/opt/nvbroadcast/"
     install -Dm 755 scripts/install_runtime_variant.py \
         "$PKG_DIR/opt/nvbroadcast/scripts/install_runtime_variant.py"
+    install -Dm 644 scripts/setup_linux_native_runtime.py \
+        "$PKG_DIR/opt/nvbroadcast/scripts/setup_linux_native_runtime.py"
     find "$PKG_DIR/opt/nvbroadcast/src" -type d \
         \( -name "__pycache__" -o -name "*.egg-info" \) \
         -prune -exec rm -rf {} +
@@ -230,6 +232,8 @@ build_rpm() {
         "$TAR_ROOT/$TAR_DIR/"
     install -Dm 755 scripts/install_runtime_variant.py \
         "$TAR_ROOT/$TAR_DIR/scripts/install_runtime_variant.py"
+    install -Dm 644 scripts/setup_linux_native_runtime.py \
+        "$TAR_ROOT/$TAR_DIR/scripts/setup_linux_native_runtime.py"
     [ -d configs ] && cp -r configs "$TAR_ROOT/$TAR_DIR/" || true
     find "$TAR_ROOT/$TAR_DIR/src" -type d \
         \( -name "__pycache__" -o -name "*.egg-info" \) \
