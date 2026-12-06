@@ -3,68 +3,39 @@
 set -e
 export PYTHONNOUSERSITE=1
 
-INSTALL_DIR="/opt/nvbroadcast"
-VENV_DIR="$INSTALL_DIR/.venv"
+if [ "$1" = configure ]; then
+    INSTALL_DIR="/opt/nvbroadcast"
+    python3 "$INSTALL_DIR/scripts/setup_linux_native_runtime.py" "$INSTALL_DIR"
 
-echo "NV Broadcast: Setting up Python environment..."
+    # pip's local project build can leave metadata beside package-owned sources.
+    rm -rf -- "$INSTALL_DIR/build" "$INSTALL_DIR/src/nvbroadcast.egg-info"
 
-RUNTIME_VARIANT="cpu"
-case "$(uname -m)" in
-    x86_64|amd64)
-        if command -v nvidia-smi >/dev/null 2>&1; then
-            RUNTIME_VARIANT="cuda"
-        fi
-        ;;
-esac
+    # Setup v4l2loopback
+    V4L2_CONF="/etc/modprobe.d/nvbroadcast-v4l2loopback.conf"
+    V4L2_LOAD="/etc/modules-load.d/nvbroadcast-v4l2loopback.conf"
+    V4L2_OPTIONS='options v4l2loopback devices=1 video_nr=10 card_label="NVbroadcast" exclusive_caps=1 max_buffers=4'
 
-install_runtime() {
-    rm -rf -- "$VENV_DIR" || return
-    python3 -m venv "$VENV_DIR" --system-site-packages || return
-    # Bootstrap the trust-store fix from the PSF-published wheel hash before resolving packages.
-    "$VENV_DIR/bin/pip" install --upgrade --no-deps "pip @ https://files.pythonhosted.org/packages/3f/06/3e4420302363fbb71be3c7f35ce042f54bfca330e3e66b3a2e3c4cca579f/pip-26.2.2-py3-none-any.whl#sha256=fd7f4dfa8190e014013b9f08f3e973f4e4c26ffd179a204895533a7254813a70" -q || return
-    "$VENV_DIR/bin/pip" install --upgrade "pip>=26.2.2" "setuptools>=84.1.0" "certifi>=2026.10.19" wheel -q || return
-    "$VENV_DIR/bin/python" "$INSTALL_DIR/scripts/install_runtime_variant.py" \
-        --project "$INSTALL_DIR" --variant "$1" --meeting-backends faster
-}
-
-echo "NV Broadcast: Installing ${RUNTIME_VARIANT} runtime variant..."
-if ! install_runtime "$RUNTIME_VARIANT"; then
-    if [ "$RUNTIME_VARIANT" != "cuda" ]; then
-        exit 1
+    if [ ! -f "$V4L2_CONF" ] || grep -Eq 'card_label="(NVIDIA Broadcast|NVIDIA Broadcast Virtual Camera|NV Broadcast)"' "$V4L2_CONF"; then
+        echo "$V4L2_OPTIONS" > "$V4L2_CONF"
     fi
-    echo "NV Broadcast: CUDA runtime failed; recreating clean CPU environment."
-    RUNTIME_VARIANT="cpu"
-    install_runtime "$RUNTIME_VARIANT"
+
+    if [ ! -f "$V4L2_LOAD" ]; then
+        echo "v4l2loopback" > "$V4L2_LOAD"
+    fi
+
+    # Load v4l2loopback
+    modprobe v4l2loopback devices=1 video_nr=10 card_label="NVbroadcast" exclusive_caps=1 max_buffers=4 2>/dev/null || true
+
+    # Update desktop database
+    if command -v update-desktop-database &>/dev/null; then
+        update-desktop-database /usr/share/applications 2>/dev/null || true
+    fi
+    if command -v gtk-update-icon-cache &>/dev/null; then
+        gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
+    fi
+
+    echo "NV Broadcast: Installation complete!"
+    echo "  Run: nvbroadcast"
 fi
-
-# pip's local project build can leave metadata beside package-owned sources.
-rm -rf -- "$INSTALL_DIR/build" "$INSTALL_DIR/src/nvbroadcast.egg-info"
-
-# Setup v4l2loopback
-V4L2_CONF="/etc/modprobe.d/nvbroadcast-v4l2loopback.conf"
-V4L2_LOAD="/etc/modules-load.d/nvbroadcast-v4l2loopback.conf"
-V4L2_OPTIONS='options v4l2loopback devices=1 video_nr=10 card_label="NVbroadcast" exclusive_caps=1 max_buffers=4'
-
-if [ ! -f "$V4L2_CONF" ] || grep -Eq 'card_label="(NVIDIA Broadcast|NVIDIA Broadcast Virtual Camera|NV Broadcast)"' "$V4L2_CONF"; then
-    echo "$V4L2_OPTIONS" > "$V4L2_CONF"
-fi
-
-if [ ! -f "$V4L2_LOAD" ]; then
-    echo "v4l2loopback" > "$V4L2_LOAD"
-fi
-
-# Load v4l2loopback
-modprobe v4l2loopback devices=1 video_nr=10 card_label="NVbroadcast" exclusive_caps=1 max_buffers=4 2>/dev/null || true
-
-# Update desktop database
-if command -v update-desktop-database &>/dev/null; then
-    update-desktop-database /usr/share/applications 2>/dev/null || true
-fi
-if command -v gtk-update-icon-cache &>/dev/null; then
-    gtk-update-icon-cache /usr/share/icons/hicolor 2>/dev/null || true
-fi
-
-echo "NV Broadcast: Installation complete!"
-echo "  Run: nvbroadcast"
 
 #DEBHELPER#
