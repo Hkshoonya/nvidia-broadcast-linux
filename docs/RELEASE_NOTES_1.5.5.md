@@ -214,8 +214,53 @@ A generated H.264/AAC regression compares video markers with audio pulses after
 injected 0, 100 and 300 ms processing waits. Its legacy control exposes the added
 offset; the mapped case preserves relative event timing. This does not measure
 physical camera/microphone latency or make expensive live effects run faster.
-Physical A/V and FPS acceptance on the final package remains pending; v1.5.5
-is still not published.
+The installed Linux amd64 Snap candidate x15 produced complete video, clear
+speech, and good lip sync in a physical camera recording with the system-default
+microphone. Measured FPS and acceptance for other package formats still need
+verification.
+The maintainer also confirmed complete video, audible speech, and lip sync
+in Rec and Meeting with the EMEET camera microphone selected. A separate
+installed-runtime test used generated media to verify nondefault input routing
+and video timestamp continuity.
+
+Pause View can interrupt video in an active recording while audio continues.
+Leave the preview running during recordings that need continuous video.
+This also affects v1.5.4. [PR #228](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/228)
+tracks the repair.
+
+## Tray startup and Beauty processing
+
+Set `nvbroadcast --minimized` in a desktop autostart command to start in the
+tray after setup. The window opens if the tray is unavailable or disappears.
+A second launch shows the running window. The reporter verified login startup,
+TeamSpeak virtual microphone output and a second launch on KDE Wayland.
+[#210](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/210),
+[#209](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/209)
+
+Beauty applies enhancement and edge darkening when fused processing falls
+back, and it follows the selected GPU when settings or profiles change.
+Generated tests on the RTX 3080 and RTX 5070 verified device switching and CPU
+fallback. The hair-edge and Relighting visual check is tracked separately.
+[#212](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/212),
+[#213](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/213),
+[#211](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/211)
+
+## Startup and microphone fixes
+
+On Linux, NVIDIA wheel libraries that need a dependency are retried after
+another library loads. Strict Snap startup checks sysfs for v4l2loopback and
+handles `lsmod` denial through the virtual-camera status path. Partial
+DeepFilterNet strengths now mix audio from the same point in time. Validation
+against the pinned model measured 40 ms for both signals, with full-strength
+output unchanged. Braden Conrad contributed these fixes.
+[#216](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/216),
+[#218](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/218),
+[#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)
+
+Source-install runtime verification skips inherited TensorFlow and Keras when
+MediaPipe tries an optional import. Runtime-local packages still resolve.
+MrElmida contributed the fix. Real Python startup tests cover the installed hook
+and the opt-out. [#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)
 
 ## Optional tooling stays separate
 
@@ -237,10 +282,10 @@ The source tree also contains explicitly opted-in development work:
   packages ([#60](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/60),
   [scope](PYTHON_SUPPLIER_INVENTORY.md)).
 - Private macOS bindings for the unsigned offline prototype do not replace the
-  default signed online PKG. The authenticated Flatpak CPU/x86_64 development
-  candidate retains its physical Wayland and public-distribution requirements
-  under [#95](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/95).
-  This release announces no new Flatpak or NixOS support.
+  default signed online PKG. The tested upstream
+  [Flatpak CPU/x86_64 preview](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/flatpak-cpu-preview-20261106)
+  is available separately with its own source, checksums and qualification.
+  NixOS packaging remains under review.
 - Snap revision promotion verifies exact release-tag provenance and captured
   revision IDs. Optional edge publication remains disabled by default and
   requires its own activation and credential qualification
@@ -265,20 +310,31 @@ of every delay or acceptance of the rebuilt final packages. The earlier x13
 recording result retains its scope because the Relighting correction leaves
 recording, capture timing and audio routing unchanged.
 
-Before publication, record the frozen v1.5.5 commit and its actual package
-identities, current-head checks, dependency review, package source readback,
-startup/quit behavior and camera/microphone acceptance. Existing generated-media
-smokes cover codecs, recording and CPU inference; they do not initialize both
-real MediaPipe face models. The changed model paths require a targeted check
-in the actual packaged runtime.
+A subsequent installed x14 candidate passed CPU/CUDA/CuPy and three normal
+restarts. Its visual test found hair-edge flicker and delayed lighting.
+On December 4 the owner confirmed a steady hair edge, responsive lighting
+and smooth movement at 720p / DocZeus / Ultra. The installed x15 candidate
+passed that focused visual check with Replace, Beauty, Eye Contact, and
+Relighting enabled. CPU, CUDA on the RTX 5070, and CuPy also passed on x15.
+[#211](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/211)
+
+Pre-tag workflows checked the candidate source, dependency resolution, package
+contents, CPU inference, and generated recording. See the
+[release tracking PR](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/224)
+for the exact commit, artifact digests, and installed test results. Record
+physical device and package-specific acceptance there before publication.
+Both real MediaPipe face models initialized and ran on public fixtures in the
+installed x15 Snap. The notarized macOS rehearsal with the same application code
+passed a physical camera preview and spoken recording check on an M2 Mac.
 
 Each new package needs its own checksum and provenance; the new PKG needs its
 own signing, notarization, stapling and Gatekeeper results. Separately built
 Store revisions require their own identity and acceptance evidence. Observe
 the affected behavior according to the [release checklist](RELEASE_CHECKLIST.md),
-carrying forward only justified unchanged-path evidence. The remaining qualification and publication steps have not yet occurred.
+carrying forward evidence for behavior that remains unchanged.
 
-Numeric FPS, a second physical microphone, M5/Tahoe, physical Linux ARM
-hardware and TensorRT coverage must retain their actual recorded limits.
+The reported Eye Contact setup on an M5 Mac, physical Linux ARM64, and measured
+FPS still need their own verification. TensorRT coverage depends on the
+availability of the required runtime libraries.
 Cumulative contributor credits remain in the app and
 [CONTRIBUTORS.md](../CONTRIBUTORS.md).
