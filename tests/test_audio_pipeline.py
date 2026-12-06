@@ -131,6 +131,20 @@ class AudioPipelineLifecycleTests(unittest.TestCase):
         pipeline._effects.initialize.assert_not_called()
         self.assertTrue(pipeline._running)
 
+    def test_start_leaves_pulse_recovery_to_the_existing_helper(self):
+        pipeline = AudioPipeline(use_helper_process=True)
+        pipeline._uses_loopback_virtual_mic = True
+        pipeline._virtual_mic_backend = "pulse"
+        pipeline._helper_process = mock.Mock()
+        pipeline._helper_process.poll.return_value = None
+        pipeline._running = True
+
+        with mock.patch("nvbroadcast.audio.pipeline.create_virtual_mic") as create_virtual_mic:
+            pipeline.start()
+
+        create_virtual_mic.assert_not_called()
+        self.assertTrue(pipeline._running)
+
     def test_helper_state_captures_live_audio_settings(self):
         pipeline = AudioPipeline(use_helper_process=False)
         pipeline.configure(mic_device="blue-mic", sample_rate=44100)

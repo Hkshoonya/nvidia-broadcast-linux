@@ -55,6 +55,22 @@ class VirtualMicTests(unittest.TestCase):
         self.assertIn("module-remap-source", source_call)
         self.assertIn(f"source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}", source_call)
 
+    @mock.patch("nvbroadcast.audio.virtual_mic.virtual_mic_backend", return_value="pulse")
+    @mock.patch("nvbroadcast.audio.virtual_mic._run_pactl")
+    def test_create_virtual_mic_honors_stop_between_sink_and_source(self, run_pactl, _backend):
+        def respond(args):
+            if args[0] == "list":
+                return mock.Mock(returncode=0, stdout="")
+            if args[:2] == ["load-module", "module-null-sink"]:
+                return mock.Mock(returncode=0, stdout="21\n")
+            self.fail(f"Unexpected Pulse change after Stop: {args}")
+
+        run_pactl.side_effect = respond
+        should_continue = mock.Mock(side_effect=[True, False])
+
+        self.assertFalse(virtual_mic.create_virtual_mic(should_continue=should_continue))
+        self.assertEqual(virtual_mic._pulse_sink_module_id, 21)
+
     @mock.patch("nvbroadcast.audio.virtual_mic._run_pactl")
     @mock.patch("nvbroadcast.audio.virtual_mic.shutil.which", return_value="/usr/bin/pactl")
     def test_create_virtual_mic_reuses_existing_single_pulse_pair(self, _which, run_pactl):
@@ -202,6 +218,26 @@ class VirtualMicTests(unittest.TestCase):
             unload_calls,
             [["list", "short", "modules"], ["list", "short", "modules"], ["unload-module", "16"], ["unload-module", "15"]],
         )
+
+    @mock.patch("nvbroadcast.audio.virtual_mic.virtual_mic_backend", return_value="pulse")
+    @mock.patch("nvbroadcast.audio.virtual_mic._run_pactl")
+    def test_destroy_virtual_mic_keeps_recycled_ids_and_similar_names(self, run_pactl, _backend):
+        virtual_mic._pulse_sink_module_id = 11
+        virtual_mic._pulse_source_module_id = 12
+        run_pactl.return_value = mock.Mock(
+            returncode=0,
+            stdout=(
+                "11\tmodule-null-sink\tsink_name=unrelated\n"
+                f"12\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}_other\n"
+                f"21\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
+                f"22\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+            ),
+        )
+
+        virtual_mic.destroy_virtual_mic()
+
+        unload_calls = [call.args[0] for call in run_pactl.call_args_list if call.args[0][0] == "unload-module"]
+        self.assertEqual(unload_calls, [["unload-module", "22"], ["unload-module", "21"]])
 
     @mock.patch("nvbroadcast.audio.virtual_mic.virtual_mic_backend", return_value="")
     def test_destroy_virtual_mic_stops_running_pw_loopback(self, _backend):

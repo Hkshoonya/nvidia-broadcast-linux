@@ -595,6 +595,20 @@ class AudioPipeline:
             return False
         return True
 
+    def pulse_transport_failed(self) -> bool:
+        """Check the running helper without waiting on the audio server."""
+        if self._virtual_mic_backend != "pulse":
+            return False
+        process = self._output_process
+        if process is None or process.poll() is not None or process.stdin is None:
+            return True
+        capture = self._capture_pipeline
+        if capture is None:
+            return True
+        # The helper has no GLib main loop to dispatch the bus signal watch.
+        bus = capture.get_bus()
+        return bus is not None and bus.pop_filtered(Gst.MessageType.ERROR) is not None
+
     def _iter_helper_pids(self) -> list[int]:
         try:
             result = subprocess.run(
@@ -893,6 +907,11 @@ class AudioPipeline:
 
     def start(self):
         if self.uses_helper_process:
+            # The running helper owns Pulse recovery. Do not race it for
+            # module creation if the application refreshes the audio state.
+            helper = self._helper_process
+            if self._virtual_mic_backend == "pulse" and helper is not None and helper.poll() is None:
+                return
             if self._manage_virtual_mic and not create_virtual_mic():
                 return
             if not self._start_helper_process():

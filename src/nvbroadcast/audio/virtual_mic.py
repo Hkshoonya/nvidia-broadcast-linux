@@ -10,6 +10,8 @@ behave more reliably with browsers and meeting apps on mainstream Linux
 desktops. Falls back to pw-loopback when pactl is not available.
 """
 
+from collections.abc import Callable
+import shlex
 import shutil
 import signal
 import subprocess
@@ -27,12 +29,11 @@ VIRTUAL_MIC_INPUT_DESCRIPTION = "nvbroadcast input"
 
 
 def _run_pactl(args: list[str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["pactl", *args],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    command = ["pactl", *args]
+    try:
+        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=2)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(command, 1, "", str(exc))
 
 
 def _pulse_short(kind: str) -> list[str]:
@@ -40,6 +41,14 @@ def _pulse_short(kind: str) -> list[str]:
     if result.returncode != 0:
         return []
     return [line for line in result.stdout.strip().splitlines() if line.strip()]
+
+
+def pulse_capture_source_available(device: str) -> bool:
+    """Wait for an explicit source name, or a server default when requested."""
+    if not device:
+        result = _run_pactl(["get-default-source"])
+        return result.returncode == 0 and bool(result.stdout.strip())
+    return any(line.split("\t")[1:2] == [device] for line in _pulse_short("sources"))
 
 
 def _list_pulse_virtual_modules() -> tuple[list[int], list[int]]:
@@ -57,11 +66,12 @@ def _list_pulse_virtual_modules() -> tuple[list[int], list[int]]:
         module_id, module_name, args = parts
         try:
             parsed_id = int(module_id)
+            options = shlex.split(args)
         except ValueError:
             continue
-        if module_name == "module-null-sink" and f"sink_name={VIRTUAL_MIC_SINK_NAME}" in args:
+        if module_name == "module-null-sink" and f"sink_name={VIRTUAL_MIC_SINK_NAME}" in options:
             sink_ids.append(parsed_id)
-        elif module_name == "module-remap-source" and f"source_name={VIRTUAL_MIC_SOURCE_NAME}" in args:
+        elif module_name == "module-remap-source" and f"source_name={VIRTUAL_MIC_SOURCE_NAME}" in options:
             source_ids.append(parsed_id)
     return sink_ids, source_ids
 
@@ -125,18 +135,22 @@ def _pulse_virtual_mic_active() -> bool:
     return bool(source_names and sink_names)
 
 
-def _create_pulse_virtual_mic() -> bool:
+def _create_pulse_virtual_mic(should_continue: Callable[[], bool]) -> bool:
     global _pulse_sink_module_id, _pulse_source_module_id
 
     if _sync_pulse_virtual_ids():
         return True
-    if _pulse_virtual_mic_active():
-        sink_ids, source_ids = _list_pulse_virtual_modules()
-        _destroy_pulse_virtual_modules(list(dict.fromkeys(source_ids + sink_ids)))
+    sink_ids, source_ids = _list_pulse_virtual_modules()
+    for module_id in dict.fromkeys(source_ids + sink_ids):
+        if not should_continue():
+            return False
+        _run_pactl(["unload-module", str(module_id)])
 
     _pulse_sink_module_id = None
     _pulse_source_module_id = None
 
+    if not should_continue():
+        return False
     sink = _run_pactl(
         [
             "load-module",
@@ -161,6 +175,8 @@ def _create_pulse_virtual_mic() -> bool:
         print("[NV Broadcast] Pulse sink module returned an invalid id")
         return False
 
+    if not should_continue():
+        return False
     source = _run_pactl(
         [
             "load-module",
@@ -175,14 +191,16 @@ def _create_pulse_virtual_mic() -> bool:
     )
     if source.returncode != 0:
         print(f"[NV Broadcast] Failed to create Pulse virtual source: {source.stderr.strip()}")
-        _destroy_pulse_virtual_mic()
+        if should_continue():
+            _destroy_pulse_virtual_mic()
         return False
 
     try:
         _pulse_source_module_id = int(source.stdout.strip())
     except ValueError:
         print("[NV Broadcast] Pulse source module returned an invalid id")
-        _destroy_pulse_virtual_mic()
+        if should_continue():
+            _destroy_pulse_virtual_mic()
         return False
 
     time.sleep(0.1)
@@ -194,11 +212,8 @@ def _destroy_pulse_virtual_mic():
     global _pulse_sink_module_id, _pulse_source_module_id
 
     sink_ids, source_ids = _list_pulse_virtual_modules()
-    module_ids = list(dict.fromkeys(
-        [module_id for module_id in (_pulse_source_module_id, _pulse_sink_module_id) if module_id is not None]
-        + source_ids
-        + sink_ids
-    ))
+    # The audio server can recycle a cached module ID after restart.
+    module_ids = list(dict.fromkeys(source_ids + sink_ids))
     _destroy_pulse_virtual_modules(module_ids)
     _pulse_source_module_id = None
     _pulse_sink_module_id = None
@@ -246,11 +261,11 @@ def _create_pw_loopback_virtual_mic() -> bool:
         return False
 
 
-def create_virtual_mic() -> bool:
+def create_virtual_mic(*, should_continue: Callable[[], bool] = lambda: True) -> bool:
     """Create the virtual microphone source/sink pair."""
     backend = virtual_mic_backend()
     if backend == "pulse":
-        return _create_pulse_virtual_mic()
+        return _create_pulse_virtual_mic(should_continue)
     if backend == "pw-loopback":
         return _create_pw_loopback_virtual_mic()
     print("[NV Broadcast] No supported virtual mic backend found")

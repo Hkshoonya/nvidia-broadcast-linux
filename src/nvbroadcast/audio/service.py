@@ -14,6 +14,7 @@ import threading
 import time
 
 from nvbroadcast.audio.pipeline import AudioPipeline
+from nvbroadcast.audio.virtual_mic import create_virtual_mic, pulse_capture_source_available
 from nvbroadcast.audio.voice_fx import VoiceFXSettings
 
 
@@ -68,19 +69,49 @@ def main(argv: list[str] | None = None) -> int:
     def _handle_signal(_signum, _frame):
         stop_event.set()
 
+    def requested():
+        return not stop_event.is_set() and (not args.parent_pid or os.getppid() == args.parent_pid)
+
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    pipeline = _build_pipeline(_decode_state(args.state_b64))
-    pipeline.start()
-    if not pipeline._running:
-        return 1
+    state = _decode_state(args.state_b64)
+    pipeline = _build_pipeline(state)
+    selected_source = state.get("mic_device", "")
+    retry_delay = 0.5
+    retry_at = 0.0
 
     try:
-        while not stop_event.wait(0.2):
-            if args.parent_pid and os.getppid() != args.parent_pid:
+        pipeline.start()
+        if not pipeline._running:
+            return 1
+        while not stop_event.wait(0.2) and requested():
+            if pipeline._running:
+                if pipeline.pulse_transport_failed():
+                    print("[NV Broadcast] Pulse audio disconnected; waiting to recover", flush=True)
+                    pipeline.stop()
+                    retry_at = time.monotonic() + retry_delay
+                continue
+
+            if time.monotonic() < retry_at:
+                continue
+            # A reconnected server can precede the selected device. Wait for
+            # that device so a rebuild cannot use an unrelated default mic.
+            if (pulse_capture_source_available(selected_source) and requested()
+                    and create_virtual_mic(should_continue=requested) and requested()):
+                pipeline.build()
+                if requested():
+                    pipeline.start()
+                    if not pipeline._running:
+                        pipeline.stop()
+            if not requested():
                 break
-            pass
+            if pipeline._running:
+                print("[NV Broadcast] Pulse audio recovered", flush=True)
+                retry_delay = 0.5
+            else:
+                retry_delay = min(retry_delay * 2, 4.0)
+                retry_at = time.monotonic() + retry_delay
     finally:
         pipeline.stop()
     return 0
