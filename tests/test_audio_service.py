@@ -134,6 +134,27 @@ class AudioServiceTests(unittest.TestCase):
         pipeline.start.assert_called_once_with()
         event.wait.assert_called_once_with(0.2)
 
+    def test_numeric_pulse_selection_received_by_helper_fails_closed(self):
+        pipeline = mock.Mock()
+        pipeline.uses_pulse_transport = True
+        state = base64.urlsafe_b64encode(b'{"mic_device": "55"}').decode()
+        with mock.patch.object(service, "_build_pipeline", return_value=pipeline), \
+             mock.patch.object(service, "create_virtual_mic") as create:
+            rc = service.main(["--state-b64", state])
+
+        self.assertEqual(rc, 1)
+        create.assert_not_called()
+        pipeline.start.assert_not_called()
+
+    def test_service_surfaces_build_failure_instead_of_retrying_it(self):
+        state = base64.urlsafe_b64encode(b"{}").decode()
+        with mock.patch.object(service, "_build_pipeline", side_effect=RuntimeError("Missing source plugin")), \
+             mock.patch.object(service.sys, "stderr") as stderr:
+            rc = service.main(["--state-b64", state])
+
+        self.assertEqual(rc, 1)
+        stderr.write.assert_any_call("[NV Broadcast] Audio helper could not build capture: Missing source plugin")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -145,6 +145,42 @@ class AudioPipelineLifecycleTests(unittest.TestCase):
         create_virtual_mic.assert_not_called()
         self.assertTrue(pipeline._running)
 
+    @mock.patch("nvbroadcast.audio.pipeline.IS_LINUX", True)
+    @mock.patch("nvbroadcast.audio.pipeline.has_virtual_mic_backend", return_value=True)
+    @mock.patch("nvbroadcast.audio.pipeline.virtual_mic_backend", return_value="pulse")
+    def test_resolved_pulse_index_stays_pinned_across_parent_rebuild(self, _backend, _available):
+        pipeline = AudioPipeline(use_helper_process=True)
+        with mock.patch.object(pipeline, "stop"), \
+             mock.patch("nvbroadcast.audio.pipeline.resolve_pulse_source_name",
+                        side_effect=["alsa_input.selected", "alsa_input.recycled"]) as resolve:
+            pipeline.configure("55")
+            pipeline.build()
+            self.assertEqual(pipeline._helper_state()["mic_device"], "alsa_input.selected")
+            pipeline.configure("55")
+            pipeline.build()
+
+        self.assertEqual(pipeline._helper_state()["mic_device"], "alsa_input.selected")
+        resolve.assert_called_once_with("55")
+
+    @mock.patch("nvbroadcast.audio.pipeline.IS_LINUX", True)
+    @mock.patch("nvbroadcast.audio.pipeline.has_virtual_mic_backend", return_value=True)
+    @mock.patch("nvbroadcast.audio.pipeline.virtual_mic_backend", return_value="pulse")
+    def test_unresolved_pulse_index_cannot_start_or_bind_to_a_later_server(self, _backend, _available):
+        pipeline = AudioPipeline(use_helper_process=True)
+        with mock.patch.object(pipeline, "stop"), \
+             mock.patch("nvbroadcast.audio.pipeline.resolve_pulse_source_name",
+                        side_effect=["", "alsa_input.recycled"]) as resolve, \
+             mock.patch("nvbroadcast.audio.pipeline.create_virtual_mic") as create:
+            pipeline.configure("55")
+            pipeline.build()
+            pipeline.configure("55")
+            pipeline.build()
+            pipeline.start()
+
+        resolve.assert_called_once_with("55")
+        create.assert_not_called()
+        self.assertFalse(pipeline._running)
+
     def test_helper_state_captures_live_audio_settings(self):
         pipeline = AudioPipeline(use_helper_process=False)
         pipeline.configure(mic_device="blue-mic", sample_rate=44100)

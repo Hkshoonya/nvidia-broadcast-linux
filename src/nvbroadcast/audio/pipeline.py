@@ -25,7 +25,7 @@ from gi.repository import Gst
 import numpy as np
 
 from nvbroadcast.audio.effects import AudioEffects
-from nvbroadcast.audio.devices import resolve_coreaudio_device
+from nvbroadcast.audio.devices import resolve_coreaudio_device, resolve_pulse_source_name
 from nvbroadcast.audio.virtual_mic import (
     VIRTUAL_MIC_SOURCE_NAME,
     create_virtual_mic,
@@ -73,6 +73,7 @@ class AudioPipeline:
         self._channels = 1
         self._running = False
         self._mic_device = ""
+        self._legacy_pulse_source_names: dict[str, str] = {}
         self._level_monitor = None
         self._voice_fx = None
         self._transcriber_feed = None
@@ -153,6 +154,13 @@ class AudioPipeline:
         """Build the audio capture pipeline and output transport."""
         self._uses_loopback_virtual_mic = IS_LINUX and has_virtual_mic_backend()
         self._virtual_mic_backend = virtual_mic_backend() if self._uses_loopback_virtual_mic else ""
+        if self.uses_pulse_transport and self._manage_virtual_mic and self._mic_device.isdigit():
+            # Cache the first lookup while configuring the parent pipeline.
+            # Never translate a recycled source index during a later rebuild.
+            numeric_id = self._mic_device
+            if numeric_id not in self._legacy_pulse_source_names:
+                self._legacy_pulse_source_names[numeric_id] = resolve_pulse_source_name(numeric_id)
+            self._mic_device = self._legacy_pulse_source_names[numeric_id] or numeric_id
         self.stop()
 
         if self.uses_helper_process:
@@ -925,6 +933,9 @@ class AudioPipeline:
             print(f"[NV Broadcast] Mic power save toggle failed: {e}", flush=True)
 
     def start(self):
+        if self.uses_pulse_transport and self._mic_device.isdigit():
+            print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", flush=True)
+            return
         if self.uses_helper_process:
             # The running helper owns Pulse recovery. Do not race it for
             # module creation if the application refreshes the audio state.

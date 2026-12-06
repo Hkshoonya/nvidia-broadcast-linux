@@ -10,6 +10,7 @@ import base64
 import json
 import os
 import signal
+import sys
 import threading
 import time
 
@@ -92,11 +93,18 @@ def main(argv: list[str] | None = None) -> int:
     signal.signal(signal.SIGINT, _handle_signal)
 
     state = _decode_state(args.state_b64)
-    pipeline = _build_pipeline(state)
     selected_source = state.get("mic_device", "")
     retry_delay = 0.5
+    try:
+        pipeline = _build_pipeline(state)
+    except Exception as exc:
+        print(f"[NV Broadcast] Audio helper could not build capture: {exc}", file=sys.stderr, flush=True)
+        return 1
 
     try:
+        if pipeline.uses_pulse_transport and selected_source.isdigit():
+            print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", file=sys.stderr, flush=True)
+            return 1
         ready = _start_ready(pipeline, stop_event, requested)
         if not requested():
             return 0
@@ -122,7 +130,11 @@ def main(argv: list[str] | None = None) -> int:
             # that device so a rebuild cannot use an unrelated default mic.
             if (pulse_capture_source_available(selected_source) and requested()
                     and create_virtual_mic(should_continue=requested) and requested()):
-                pipeline.build()
+                try:
+                    pipeline.build()
+                except Exception as exc:
+                    print(f"[NV Broadcast] Audio helper could not rebuild capture: {exc}", file=sys.stderr, flush=True)
+                    return 1
                 ready = _start_ready(pipeline, stop_event, requested)
                 if not ready:
                     pipeline.stop()
