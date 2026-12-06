@@ -24,7 +24,7 @@ def _decode_state(payload: str) -> dict:
 
 
 def _build_pipeline(state: dict) -> AudioPipeline:
-    pipeline = AudioPipeline(manage_virtual_mic=False, use_helper_process=False)
+    pipeline = AudioPipeline(manage_virtual_mic=False, use_helper_process=False, poll_pulse_bus=True)
     pipeline.configure(
         mic_device=state.get("mic_device", ""),
         sample_rate=int(state.get("sample_rate", 48000)),
@@ -53,6 +53,22 @@ def _build_pipeline(state: dict) -> AudioPipeline:
     return pipeline
 
 
+def _start_ready(pipeline, stop_event, requested):
+    if not requested():
+        return False
+    pipeline.start()
+    if not pipeline._running or not pipeline.uses_pulse_transport:
+        return pipeline._running
+
+    deadline = time.monotonic() + 4.0
+    while requested() and not pipeline.pulse_transport_failed():
+        if pipeline.pulse_transport_ready():
+            return True
+        if time.monotonic() >= deadline or stop_event.wait(0.2):
+            break
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the isolated nvbroadcast audio worker")
     parser.add_argument("--state-b64", required=True, help="Base64-encoded JSON pipeline state")
@@ -79,17 +95,24 @@ def main(argv: list[str] | None = None) -> int:
     pipeline = _build_pipeline(state)
     selected_source = state.get("mic_device", "")
     retry_delay = 0.5
-    retry_at = 0.0
 
     try:
-        pipeline.start()
-        if not pipeline._running:
-            return 1
+        ready = _start_ready(pipeline, stop_event, requested)
+        if not requested():
+            return 0
+        if not ready:
+            if not pipeline.uses_pulse_transport:
+                return 1
+            print("[NV Broadcast] Pulse audio unavailable at startup; waiting to recover", flush=True)
+            pipeline.stop()
+        retry_at = time.monotonic() + retry_delay
+
         while not stop_event.wait(0.2) and requested():
-            if pipeline._running:
+            if ready:
                 if pipeline.pulse_transport_failed():
                     print("[NV Broadcast] Pulse audio disconnected; waiting to recover", flush=True)
                     pipeline.stop()
+                    ready = False
                     retry_at = time.monotonic() + retry_delay
                 continue
 
@@ -100,13 +123,12 @@ def main(argv: list[str] | None = None) -> int:
             if (pulse_capture_source_available(selected_source) and requested()
                     and create_virtual_mic(should_continue=requested) and requested()):
                 pipeline.build()
-                if requested():
-                    pipeline.start()
-                    if not pipeline._running:
-                        pipeline.stop()
+                ready = _start_ready(pipeline, stop_event, requested)
+                if not ready:
+                    pipeline.stop()
             if not requested():
                 break
-            if pipeline._running:
+            if ready:
                 print("[NV Broadcast] Pulse audio recovered", flush=True)
                 retry_delay = 0.5
             else:

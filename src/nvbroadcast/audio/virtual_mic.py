@@ -71,7 +71,9 @@ def _list_pulse_virtual_modules() -> tuple[list[int], list[int]]:
             continue
         if module_name == "module-null-sink" and f"sink_name={VIRTUAL_MIC_SINK_NAME}" in options:
             sink_ids.append(parsed_id)
-        elif module_name == "module-remap-source" and f"source_name={VIRTUAL_MIC_SOURCE_NAME}" in options:
+        elif (module_name == "module-remap-source"
+              and f"source_name={VIRTUAL_MIC_SOURCE_NAME}" in options
+              and f"master={VIRTUAL_MIC_SINK_NAME}.monitor" in options):
             source_ids.append(parsed_id)
     return sink_ids, source_ids
 
@@ -212,7 +214,8 @@ def _destroy_pulse_virtual_mic():
     global _pulse_sink_module_id, _pulse_source_module_id
 
     sink_ids, source_ids = _list_pulse_virtual_modules()
-    # The audio server can recycle a cached module ID after restart.
+    # Use the current inventory because the server can recycle cached IDs.
+    # It can still restart between the list and the separate unload commands.
     module_ids = list(dict.fromkeys(source_ids + sink_ids))
     _destroy_pulse_virtual_modules(module_ids)
     _pulse_source_module_id = None

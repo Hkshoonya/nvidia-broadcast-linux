@@ -10,6 +10,8 @@ from unittest import mock
 
 from nvbroadcast.audio import virtual_mic
 
+MASTER = f"master={virtual_mic.VIRTUAL_MIC_SINK_NAME}.monitor"
+
 
 class VirtualMicTests(unittest.TestCase):
     def setUp(self):
@@ -80,7 +82,7 @@ class VirtualMicTests(unittest.TestCase):
                     returncode=0,
                     stdout=(
                         f"11\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
-                        f"12\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                        f"12\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
                     ),
                     stderr="",
                 )
@@ -115,8 +117,8 @@ class VirtualMicTests(unittest.TestCase):
                     stdout=(
                         f"11\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
                         f"12\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
-                        f"21\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
-                        f"22\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                        f"21\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                        f"22\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
                     ),
                     stderr="",
                 )
@@ -177,7 +179,7 @@ class VirtualMicTests(unittest.TestCase):
                 returncode=0,
                 stdout=(
                     f"11\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
-                    f"12\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                    f"12\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
                 ),
                 stderr="",
             )
@@ -203,7 +205,7 @@ class VirtualMicTests(unittest.TestCase):
                 returncode=0,
                 stdout=(
                     f"15\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
-                    f"16\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                    f"16\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
                 ),
                 stderr="",
             )
@@ -228,9 +230,10 @@ class VirtualMicTests(unittest.TestCase):
             returncode=0,
             stdout=(
                 "11\tmodule-null-sink\tsink_name=unrelated\n"
-                f"12\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}_other\n"
+                f"12\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}_other\n"
+                f"13\tmodule-remap-source\tmaster=other.monitor source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
                 f"21\tmodule-null-sink\tsink_name={virtual_mic.VIRTUAL_MIC_SINK_NAME}\n"
-                f"22\tmodule-remap-source\tsource_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
+                f"22\tmodule-remap-source\t{MASTER} source_name={virtual_mic.VIRTUAL_MIC_SOURCE_NAME}\n"
             ),
         )
 

@@ -59,6 +59,7 @@ class AudioPipeline:
         self,
         manage_virtual_mic: bool = True,
         use_helper_process: bool | None = None,
+        poll_pulse_bus: bool = False,
     ):
         Gst.init([])
         self._pipeline: Gst.Pipeline | None = None
@@ -78,6 +79,7 @@ class AudioPipeline:
         self._uses_loopback_virtual_mic = False
         self._virtual_mic_backend = ""
         self._manage_virtual_mic = manage_virtual_mic
+        self._poll_pulse_bus = poll_pulse_bus
         if use_helper_process is None:
             disable_helper = os.getenv("NVBROADCAST_AUDIO_DISABLE_HELPER", "").strip().lower() in {
                 "1",
@@ -138,6 +140,10 @@ class AudioPipeline:
     @property
     def uses_helper_process(self) -> bool:
         return self._use_helper_process and self._uses_loopback_virtual_mic
+
+    @property
+    def uses_pulse_transport(self) -> bool:
+        return self._virtual_mic_backend == "pulse"
 
     def configure(self, mic_device: str = "", sample_rate: int = 48000):
         self._mic_device = mic_device
@@ -227,9 +233,10 @@ class AudioPipeline:
         resample_in.link(in_caps)
         in_caps.link(appsink)
 
-        bus = pipeline.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message::error", self._on_error)
+        if not (self._poll_pulse_bus and self.uses_pulse_transport):
+            bus = pipeline.get_bus()
+            bus.add_signal_watch()
+            bus.connect("message::error", self._on_error)
         return pipeline
 
     def _build_output_pipeline(self) -> Gst.Pipeline:
@@ -597,7 +604,7 @@ class AudioPipeline:
 
     def pulse_transport_failed(self) -> bool:
         """Check the running helper without waiting on the audio server."""
-        if self._virtual_mic_backend != "pulse":
+        if not self.uses_pulse_transport:
             return False
         process = self._output_process
         if process is None or process.poll() is not None or process.stdin is None:
@@ -608,6 +615,18 @@ class AudioPipeline:
         # The helper has no GLib main loop to dispatch the bus signal watch.
         bus = capture.get_bus()
         return bus is not None and bus.pop_filtered(Gst.MessageType.ERROR) is not None
+
+    def pulse_transport_ready(self) -> bool:
+        """Require a playing graph connected to the requested capture source."""
+        capture = self._capture_pipeline
+        if capture is None:
+            return False
+        result, current, _ = capture.get_state(0)
+        if result == Gst.StateChangeReturn.FAILURE or current != Gst.State.PLAYING:
+            return False
+        source = capture.get_by_name("mic-source")
+        connected = source.get_property("current-device") if source is not None else ""
+        return bool(connected) and (not self._mic_device or connected == self._mic_device)
 
     def _iter_helper_pids(self) -> list[int]:
         try:
@@ -910,7 +929,7 @@ class AudioPipeline:
             # The running helper owns Pulse recovery. Do not race it for
             # module creation if the application refreshes the audio state.
             helper = self._helper_process
-            if self._virtual_mic_backend == "pulse" and helper is not None and helper.poll() is None:
+            if self.uses_pulse_transport and helper is not None and helper.poll() is None:
                 return
             if self._manage_virtual_mic and not create_virtual_mic():
                 return
@@ -938,7 +957,9 @@ class AudioPipeline:
             self._debug_output_pushes = 0
             self._clear_output_queue()
             self._effects.initialize()
-            self._capture_pipeline.set_state(Gst.State.PLAYING)
+            if self._capture_pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                self.stop()
+                return
             self._running = True
             self._start_idle_monitor()
             return
