@@ -1,3 +1,5 @@
+import json
+import subprocess
 import unittest
 from unittest import mock
 
@@ -5,6 +7,35 @@ from nvbroadcast.audio import devices
 
 
 class AudioDeviceResolverTests(unittest.TestCase):
+    def test_pulse_microphones_use_descriptions_and_keep_routing_ids(self):
+        sources = [
+            {"name": "alsa_input.usb-GoXLRMini.Headset", "description": "GoXLRMini Chat Mic"},
+            {"name": "alsa_input.usb-fallback", "description": None},
+            {"name": "alsa_output.demo.monitor", "description": "Monitor of Demo Speaker"},
+            {"name": "nvbroadcast_mic", "description": "NV Broadcast"},
+        ]
+        with mock.patch.object(devices, "_pw_nodes", return_value=[]), \
+             mock.patch.object(devices.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps(sources)
+            self.assertEqual(devices.list_microphones(), [
+                {"name": "GoXLRMini Chat Mic", "device": "alsa_input.usb-GoXLRMini.Headset"},
+                {"name": "alsa input usb-fallback", "device": "alsa_input.usb-fallback"},
+            ])
+            self.assertEqual(run.call_args.args[0], ["pactl", "--format=json", "list", "sources"])
+
+    def test_pulse_microphones_fall_back_to_short_list_when_json_is_unavailable(self):
+        with mock.patch.object(devices, "_pw_nodes", return_value=[]), \
+             mock.patch.object(devices.subprocess, "run") as run:
+            run.side_effect = [
+                subprocess.CalledProcessError(1, ["pactl", "--format=json", "list", "sources"]),
+                subprocess.CompletedProcess(
+                    ["pactl", "list", "sources", "short"], 0, "41\talsa_input.usb-demo\tPipeWire\n"
+                ),
+            ]
+            self.assertEqual(devices.list_microphones(), [
+                {"name": "alsa input usb-demo", "device": "alsa_input.usb-demo"},
+            ])
+
     def test_resolve_pipewire_target_maps_numeric_id_to_node_name(self):
         fake_nodes = [
             {
