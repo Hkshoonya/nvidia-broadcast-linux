@@ -35,7 +35,7 @@
   ],
   "supplier_lock": {
     "file": "pylock.macos-arm64-cp313-cpu.toml",
-    "sha256": "ac26cc807c7989b6985be816f71ba8393a76ecd0c2d7b4109ba1bc60930d801f",
+    "sha256": "5934d3731655b95424cde91c71745e27d30b2066b0710aa4352a912ddd5e99c5",
     "origin_run": 37985568418,
     "origin_source": "cc8af2d4941fa0ed647868fa1ddf543063665fb8",
     "origin_lock_sha256": "99741348b362dd97c455f79ef2b7f6f4787f5c41c57a18b2d772283bef5e7fd3",
