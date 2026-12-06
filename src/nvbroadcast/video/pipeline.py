@@ -13,6 +13,7 @@ Switches between modes when effects are toggled.
 
 import json
 from dataclasses import dataclass
+from typing import NamedTuple
 import os
 import subprocess
 import sys
@@ -47,6 +48,31 @@ class _RecordingFrameTime:
     capture_pipeline: object
     clock: object | None = None
     absolute_time: int | None = None
+
+
+@dataclass(frozen=True)
+class EffectFrameSource:
+    """Identity of one captured frame, carried through delayed effects.
+
+    A delayed effect callback returns an older frame's pixels; its output must
+    keep that frame's buffer timing and recording event, and must be dropped
+    when it comes from a capture generation that has since been replaced.
+    """
+
+    pts: int
+    duration: int
+    capture_time: _RecordingFrameTime | None
+    capture_generation: int
+
+
+class DelayedEffectOutput(NamedTuple):
+    """Result of a delayed effect callback: pixels plus their own frame.
+
+    ``output`` is None when no processed frame is ready for this capture slot.
+    """
+
+    output: bytes | None
+    source: EffectFrameSource | None
 
 
 class _GpuPathFatal(RuntimeError):
@@ -90,6 +116,7 @@ class VideoPipeline:
         self._prefer_hw_decode = False
         self._effects_fps: int = 30  # Can be reduced by performance profile
         self._effect_callback = None
+        self._effect_callback_delayed = False
         self._alpha_callback = None
         self._preview_callback = None
         self._capture_error_callback = None
@@ -383,8 +410,33 @@ class VideoPipeline:
             return f"jpegdec ! {convert}"
         return "jpegdec"
 
-    def set_effect_callback(self, callback):
+    def set_effect_callback(self, callback, *, delayed: bool = False):
+        """Register the per-frame effect callback.
+
+        A ``delayed`` callback is called as ``callback(frame, w, h, source)``
+        and returns a DelayedEffectOutput, so it may answer with an earlier
+        frame (for example from a pipelined inference stage) together with
+        that frame's EffectFrameSource.
+        """
         self._effect_callback = callback
+        self._effect_callback_delayed = delayed
+
+    def _run_effect_callback(self, frame_data, width, height, source):
+        """Return ``(output, source)`` for this slot, or ``(None, None)``.
+
+        Delayed results from a replaced capture generation are dropped, so
+        old pixels never reach the virtual camera or a recording under a
+        newer capture's identity.
+        """
+        callback = self._effect_callback
+        if not self._effect_callback_delayed:
+            return callback(frame_data, width, height), source
+        result = callback(frame_data, width, height, source)
+        if result is None or result.output is None or result.source is None:
+            return None, None
+        if result.source.capture_generation != self._capture_generation:
+            return None, None
+        return result.output, result.source
 
     def set_frame_processor(self, processor, plan_callback,
                             *, wait_for_inflight: bool = False):
@@ -995,9 +1047,17 @@ class VideoPipeline:
                     self._submit_alpha_frame(frame_data, self._width, self._height)
 
             # Inline: composite current frame with latest alpha + all light effects
+            source = EffectFrameSource(
+                buf_pts, buf_duration, capture_time,
+                self._capture_generation if capture_generation is None
+                else capture_generation)
             if self._effect_callback:
                 try:
-                    output = self._effect_callback(frame_data, self._width, self._height)
+                    output, source = self._run_effect_callback(
+                        frame_data, self._width, self._height, source)
+                    if source is None:
+                        # A delayed stage has no finished frame for this slot.
+                        return Gst.FlowReturn.OK
                     if output is None or len(output) != expected:
                         output = frame_data
                 except Exception as e:
@@ -1006,6 +1066,8 @@ class VideoPipeline:
                     output = frame_data
             else:
                 output = frame_data
+            buf_pts, buf_duration, capture_time = (
+                source.pts, source.duration, source.capture_time)
 
             # Store for preview
             with self._lock:
@@ -1112,9 +1174,20 @@ class VideoPipeline:
                         self._submit_alpha_frame(frame_bytes, width, height)
                     output = None
                     if self._effect_callback:
+                        source = EffectFrameSource(
+                            buf_pts, buf_duration, capture_time,
+                            self._capture_generation if capture_generation is None
+                            else capture_generation)
                         try:
-                            output = self._effect_callback(
-                                frame_bytes, width, height)
+                            output, source = self._run_effect_callback(
+                                frame_bytes, width, height, source)
+                            if source is None:
+                                # No finished delayed frame for this slot;
+                                # never emit the unprocessed source instead.
+                                self._gpu_path_errors = 0
+                                return Gst.FlowReturn.OK
+                            buf_pts, buf_duration, capture_time = (
+                                source.pts, source.duration, source.capture_time)
                             if output is not None and \
                                     len(output) != width * height * 4:
                                 output = None

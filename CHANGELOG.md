@@ -20,6 +20,9 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
   fringe cleanup runs alongside the final matte. Every composite still uses
   its own frame's matte and each stage keeps its history in frame order, so
   rendered frames are unchanged; output trails capture by up to three frames.
+  Each delayed frame keeps its own capture timestamp and capture generation
+  for the virtual camera and recordings, frames from a replaced capture are
+  dropped, and waiting for a frame is bounded by its 500 ms age limit.
   Several full-frame matte steps also avoid redundant temporaries with
   bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
   the serial path.

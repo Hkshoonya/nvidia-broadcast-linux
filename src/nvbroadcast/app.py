@@ -37,7 +37,7 @@ from nvbroadcast.core.updates import (
     resolve_update_target,
     should_check_for_updates,
 )
-from nvbroadcast.video.pipeline import VideoPipeline
+from nvbroadcast.video.pipeline import DelayedEffectOutput, VideoPipeline
 from nvbroadcast.video.effects import VideoEffects
 from nvbroadcast.video.inference_stage import PipelinedInferenceStage
 from nvbroadcast.video.autoframe import AutoFrame
@@ -181,7 +181,6 @@ class NVBroadcastApp(Adw.Application):
             self._video_effects.prepare_replace_matte,
         )
         self._inference_stage_owner = None
-        self._last_pipelined_output = None
         self._autoframe = AutoFrame(gpu_index=self.config.compute_gpu)
         self._beautifier = FaceBeautifier(
             compositing=self.config.compositing,
@@ -1437,7 +1436,8 @@ class NVBroadcastApp(Adw.Application):
             prefer_hw_decode=self._use_nvdec,
         )
 
-        self._video_pipeline.set_effect_callback(self._process_effect_frame)
+        self._video_pipeline.set_effect_callback(
+            self._process_effect_frame, delayed=True)
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
@@ -1449,7 +1449,9 @@ class NVBroadcastApp(Adw.Application):
         )
         self._video_pipeline.set_preview_enabled(self._window.get_visible())
 
-        # Reset all resolution-dependent state BEFORE new pipeline processes frames
+        # Reset all resolution-dependent state BEFORE new pipeline processes frames.
+        # Finish any pipelined stage jobs first so none runs during the reset.
+        self._reset_inference_stage()
         self._video_effects.reset_cached_mattes()
         if self._video_effects._backend:
             self._video_effects._backend.reset_state()
@@ -1531,6 +1533,8 @@ class NVBroadcastApp(Adw.Application):
             else:
                 self._pipeline_teardown = pipeline
             self._video_pipeline = None
+        # Frames still in flight belong to the stopped capture.
+        self._reset_inference_stage()
         self._streaming = False
         self._eye_contact.reset_status()
         self._sync_tray_status("idle")
@@ -1615,12 +1619,14 @@ class NVBroadcastApp(Adw.Application):
         return self._video_effects.infer_alpha(frame, width, height)
 
     def _reset_inference_stage(self) -> None:
-        """Drop in-flight frames (capture restart, policy change)."""
-        self._inference_stage.drain()
-        self._last_pipelined_output = None
+        """Discard in-flight frames and wait (bounded) for their stage jobs."""
+        stage = getattr(self, "_inference_stage", None)
+        if stage is not None and stage.active:
+            stage.drain()
 
-    def _process_effect_frame(self, frame_data: bytes, width: int, height: int) -> bytes:
-        """Capture callback: overlap inference of this frame with the last composite.
+    def _process_effect_frame(self, frame_data: bytes, width: int, height: int,
+                              source=None) -> DelayedEffectOutput:
+        """Capture callback: overlap inference of this frame with older composites.
 
         Inline inference keeps every composite paired with its own frame's
         matte. Serially, inference + matte refinement + compositing must all
@@ -1628,11 +1634,16 @@ class NVBroadcastApp(Adw.Application):
         frames run inference and matte refinement on the stage workers while
         an older frame composites here: each rendered frame is unchanged but
         arrives a few frames later, at the rate of the slowest stage.
+
+        The result carries the ``source`` of the frame whose pixels it holds,
+        so the video pipeline keeps that frame's timestamp and capture
+        generation. While the stage refills, no output is returned for the
+        slot rather than a repeated or unprocessed frame.
         """
         if not self._pipelined_inference_enabled():
-            if self._inference_stage.active or self._last_pipelined_output:
-                self._reset_inference_stage()
-            return self._process_frame(frame_data, width, height)
+            self._reset_inference_stage()
+            return DelayedEffectOutput(
+                self._process_frame(frame_data, width, height), source)
 
         # A queued frame from a stopped/rebuilt capture must not lead this one.
         owner = self._video_pipeline
@@ -1642,30 +1653,17 @@ class NVBroadcastApp(Adw.Application):
 
         stats = self._inference_stage.stats
         started = time.perf_counter()
-        staged = self._inference_stage.advance(frame_data, width, height)
+        staged = self._inference_stage.advance(frame_data, width, height, source)
         if stats.enabled:
             stats.record("wait", time.perf_counter() - started)
         if staged is None:
-            last = self._last_pipelined_output
-            if (
-                last is not None
-                and last[1] == (width, height)
-                and time.monotonic() - last[2] <= self._inference_stage.MAX_PENDING_AGE_S
-            ):
-                # Refilling after a reset: repeat the newest output rather
-                # than expose an unprocessed camera frame.
-                return last[0]
-            # Cold start: finish this frame now so the very first output
-            # already has its own matte.
-            staged = self._inference_stage.take_oldest()
+            return DelayedEffectOutput(None, None)
         composite_started = time.perf_counter()
         output = self._process_frame(
             staged.frame, staged.width, staged.height, staged=staged)
         if stats.enabled:
             stats.record("composite", time.perf_counter() - composite_started)
-        self._last_pipelined_output = (
-            output, (staged.width, staged.height), time.monotonic())
-        return output
+        return DelayedEffectOutput(output, staged.source)
 
     def _process_frame(self, frame_data: bytes, width: int, height: int,
                        staged=None) -> bytes:
@@ -1854,11 +1852,10 @@ class NVBroadcastApp(Adw.Application):
     def _refresh_inference_policy(self) -> None:
         inline = self._compute_inline_inference()
         self._inline_inference = inline
-        stage = getattr(self, "_inference_stage", None)
-        if not inline and stage is not None:
+        if not inline:
             # The async alpha worker takes over inference; never let it run
             # alongside frames still in flight on the pipelined stages.
-            stage.drain()
+            self._reset_inference_stage()
         if self._video_pipeline:
             self._video_pipeline.set_alpha_worker_enabled(not inline)
 
