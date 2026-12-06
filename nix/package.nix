@@ -75,12 +75,13 @@ let
   pinnedBuildTool = name: fetchurl {
     inherit (qualification.buildTools.${name}) url hash;
   };
-  buildToolTestSource = name: fetchurl {
-    inherit (qualification.buildTools.${name}.testSource) url hash;
+  pinnedTestSource = pin: fetchurl {
+    inherit (pin.testSource) url hash;
   };
-  buildToolPreCheck = name: ''
+  buildToolTestSource = name: pinnedTestSource qualification.buildTools.${name};
+  wheelPreCheck = name: testSource: ''
     mkdir test-source
-    tar -xf ${buildToolTestSource name} --strip-components=1 -C test-source
+    tar -xf ${testSource} --strip-components=1 -C test-source
     cd test-source
     ${python.interpreter} -c '
     import importlib.util
@@ -113,7 +114,7 @@ let
       dependencies = with final; [ distlib filelock packaging platformdirs python-discovery ];
       # Run the same-release test source against the installed wheel. Retain
       # the existing pytest hook and network exclusions.
-      preCheck = buildToolPreCheck "virtualenv";
+      preCheck = wheelPreCheck "virtualenv" (buildToolTestSource "virtualenv");
       postCheck = "cd ..";
       nativeCheckInputs = lib.remove final.flaky old.nativeCheckInputs ++ (with final; [
         packaging setuptools pytest-env pytest-randomly pytest-timeout pytest-xdist
@@ -129,7 +130,7 @@ let
       src = pinnedBuildTool "python-discovery";
       build-system = [ ];
       dependencies = [ final.filelock ];
-      preCheck = buildToolPreCheck "python-discovery" + ''
+      preCheck = wheelPreCheck "python-discovery" (buildToolTestSource "python-discovery") + ''
         stat -c 'python-discovery test path %n: uid=%u mode=%a' / "$NIX_BUILD_TOP"
         cat /proc/self/uid_map
         printf '\n' >> tests/conftest.py
@@ -158,9 +159,28 @@ let
       patches = [ ];
       postPatch = "";
     });
-    filelock = previous.filelock.overridePythonAttrs (_old: {
+    filelock = previous.filelock.overridePythonAttrs (old: {
       inherit (securityInputs.filelock) version;
+      pyproject = null;
+      format = "wheel";
       src = pinnedSource "filelock";
+      build-system = [ ];
+      preCheck = wheelPreCheck "filelock" (pinnedTestSource securityInputs.filelock);
+      postCheck = "cd ..";
+      # Upstream moved its virtualenv check into this file. Keep the existing
+      # circular-dependency exclusion for the check that imports virtualenv.
+      disabledTestPaths = old.disabledTestPaths ++ [ "tests/test_installed_package.py" ];
+    });
+    charset-normalizer = previous.charset-normalizer.overridePythonAttrs (old: {
+      inherit (securityInputs.charset-normalizer) version;
+      src = pinnedSource "charset-normalizer";
+      # 3.5.3 accepts the secured Setuptools pin. Use the upstream default
+      # Python build, since the inherited Mypyc flag no longer applies.
+      build-system = [ final.setuptools ];
+      env = { };
+      meta = old.meta // {
+        changelog = "https://github.com/jawah/charset_normalizer/blob/${securityInputs.charset-normalizer.version}/CHANGELOG.md";
+      };
     });
     urllib3 = previous.urllib3.overridePythonAttrs (old: {
       inherit (securityInputs.urllib3) version;

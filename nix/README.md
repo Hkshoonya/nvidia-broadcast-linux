@@ -6,8 +6,8 @@ modify the Nix-owned runtime. No real NixOS camera/microphone/virtual-device
 acceptance is implied by evaluation or a generated-data build check.
 
 The source refresh pins current Nixpkgs and the official PSF CPython 3.13.18
-source, plus exact canonical PyPI inputs for Pillow, certifi, filelock, urllib3
-and Setuptools. `security-inputs.json` records source URLs and hashes. Current
+source, plus exact canonical PyPI inputs for Pillow, certifi, filelock, charset-normalizer,
+urllib3 and Setuptools. `security-inputs.json` records source URLs and hashes. Current
 application requirement bounds are preserved; the old AV relaxation and obsolete
 OpenCV removal are absent. The OpenCV contrib metadata/provider must pass the
 actual CPU dependency-closure check. Nixpkgs-native patches and the new Python
@@ -24,6 +24,12 @@ canonical, hash-pinned pure-Python wheels. The Nix test hooks take their tests
 from separately pinned source archives for the exact same releases and keep
 the existing network exclusions. These build tools stay outside the finished
 app's dependencies.
+
+The December refresh selects charset-normalizer 3.5.3, whose upstream source
+allows Setuptools 84.1.0. It retains the upstream test and import checks on the
+default Python build. Filelock 4.3.3 uses its hash-pinned upstream wheel and
+same-release test source. The installed wheel runs through the Nix test hook
+with the existing virtualenv dependency cycle excluded at its new test path.
 The python-discovery suite uses a test-only ownership fixture for the single-UID
 Nix Linux sandbox. Host root is unmapped inside this sandbox. The fixture
 normalizes only the sandbox root inode for the upstream cache tests and leaves

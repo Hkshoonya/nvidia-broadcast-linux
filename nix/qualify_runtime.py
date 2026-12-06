@@ -184,7 +184,8 @@ def qualify(package: Path, source: Path, pins: dict, fixture: Path, model: Path,
     installed = {}
     imported = {}
     module_names = {"pillow": "PIL", "certifi": "certifi", "filelock": "filelock",
-                    "urllib3": "urllib3", "setuptools": "setuptools"}
+                    "charset-normalizer": "charset_normalizer", "urllib3": "urllib3",
+                    "setuptools": "setuptools"}
     for name, pin in pins["packages"].items():
         versions = environment.installed.get(name, ())
         if len(versions) != 1 or Version(versions[0]) != Version(pin["version"]):

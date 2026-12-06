@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reviewedAt": "2026-11-03",
+  "reviewedAt": "2026-12-06",
   "scope": "Exact canonical PyPI inputs for current application requirements; Nix build and installed-runtime qualification are separate.",
   "packages": {
     "pillow": {
@@ -18,11 +18,23 @@
       "metadata": "https://pypi.org/pypi/certifi/2026.10.19/json"
     },
     "filelock": {
-      "version": "4.2.1",
-      "url": "https://files.pythonhosted.org/packages/d5/98/771d8ca889f220d7d7e352addf500666368f0fd081c6080a83767580c6e4/filelock-4.2.1.tar.gz",
-      "hash": "sha256-xMk3zKwqgTzuRI5mKlY2bPs3TA+HAudfKVxBLMHF1aM=",
-      "sha256": "c4c937ccac2a813cee448e662a56366cfb374c0f8702e75f295c412cc1c5d5a3",
-      "metadata": "https://pypi.org/pypi/filelock/4.2.1/json"
+      "version": "4.3.3",
+      "url": "https://files.pythonhosted.org/packages/89/27/26e0ff3ad56081f0b33527ca308ff7ca75bbb6783013f63ba4f1f6cfa894/filelock-4.3.3-py3-none-any.whl",
+      "hash": "sha256-oDwdrFT/4kvQ6EeLN6oZ2PiRhqnMyQ4qysiK2Anes7M=",
+      "sha256": "a03c1dac54ffe24bd0e8478b37aa19d8f89186a9ccc90e2acac88ad809deb3b3",
+      "metadata": "https://pypi.org/pypi/filelock/4.3.3/json",
+      "testSource": {
+        "url": "https://files.pythonhosted.org/packages/40/b8/a74f3f881abc18a1c5a79db682eeaef2913703dc9c1b7abb39b880285f5b/filelock-4.3.3.tar.gz",
+        "hash": "sha256-kdJCenTipeeKHJT8NI3IgDtfP2TcXW5rqxC60pJ4ZQ8=",
+        "sha256": "91d2427a74e2a5e78a1c94fc348dc8803b5f3f64dc5d6e6bab10bad29278650f"
+      }
+    },
+    "charset-normalizer": {
+      "version": "3.5.3",
+      "url": "https://files.pythonhosted.org/packages/c2/c3/cae6d3bdefd96a941ffc247c714ac4babc488a69012e11c058f6c17c6c47/charset_normalizer-3.5.3.tar.gz",
+      "hash": "sha256-olCIh1P6oonimXli+7F8SWDL21hXVTPKb87uaMIkvf8=",
+      "sha256": "a250888753faa289e2997962fbb17c4960cbdb58575533ca6fceee68c224bdff",
+      "metadata": "https://pypi.org/pypi/charset-normalizer/3.5.3/json"
     },
     "urllib3": {
       "version": "2.8.0",
