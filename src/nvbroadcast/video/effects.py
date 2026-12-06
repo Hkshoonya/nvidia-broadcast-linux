@@ -32,6 +32,7 @@ import cv2
 
 from nvbroadcast.core.constants import CONFIG_DIR
 from nvbroadcast.core.platform import (
+    foreign_cudnn_libraries,
     get_trt_cache_dir,
     preload_nvidia_runtime_libs,
     preload_tensorrt_runtime_libs,
@@ -639,6 +640,7 @@ class _RVMBackend:
         self._reset_retry_logged = False
         self._runtime_demote_logged = False
         self._cuda_recovery_logged = False
+        self._cpu_fallback_logged = False
         # IOBinding state: device-resident recurrent tensors + alpha buffer.
         # Invalidated on every reset/session swap; the numpy _r1.._r4 mirrors
         # stay untouched so the fallback path re-seeds from zeros cleanly.
@@ -772,6 +774,12 @@ class _RVMBackend:
         if not providers:
             return
         active = providers[0]
+        if (
+            active == "CPUExecutionProvider"
+            and not self._cpu_only
+            and not self._cpu_fallback_logged
+        ):
+            self._log_runtime_cpu_fallback()
         if "TensorrtExecutionProvider" in active:
             return
         if not self._active_trt:
@@ -782,6 +790,22 @@ class _RVMBackend:
         if not self._runtime_demote_logged:
             print("[NV Broadcast] TensorRT session demoted to CUDA at runtime", flush=True)
             self._runtime_demote_logged = True
+
+    def _log_runtime_cpu_fallback(self) -> None:
+        """Report once that ONNX Runtime moved a GPU RVM session to CPU.
+
+        ORT retries a failed GPU run on CPU and keeps that session, so
+        inference runs many times slower while the loaded-model status still
+        names the GPU.
+        """
+        self._cpu_fallback_logged = True
+        print("[NV Broadcast] WARNING: GPU inference failed at runtime; "
+              "ONNX Runtime switched RVM to CPU (see the EP Error above)",
+              flush=True)
+        foreign = foreign_cudnn_libraries()
+        if foreign:
+            print("[NV Broadcast] WARNING: a second cuDNN build is loaded: "
+                  + ", ".join(foreign), flush=True)
 
     @staticmethod
     def _is_shape_transition_error(exc: Exception) -> bool:
