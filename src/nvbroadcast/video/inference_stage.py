@@ -17,6 +17,10 @@ Every stage still processes frames strictly in order and keeps its own
 history, and each composite uses its own frame's matte, so rendered frames
 match the serial path. Output trails capture by one frame per stage in
 exchange for throughput bounded by the slowest stage instead of their sum.
+
+Each queued frame keeps the caller's ``source`` token (capture timestamp and
+capture generation), so a delayed result is always delivered with its own
+frame's identity, never with the newer capture that happened to collect it.
 """
 
 from __future__ import annotations
@@ -26,6 +30,7 @@ import threading
 import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Callable, NamedTuple, Sequence
 
 
@@ -36,14 +41,20 @@ class StagedFrame(NamedTuple):
     prepared: Any
     width: int
     height: int
+    source: Any = None
 
 
 class _Pending(NamedTuple):
     frame: Any
     width: int
     height: int
+    source: Any
     future: Future
     submitted: float
+
+
+def _generation(source) -> Any:
+    return getattr(source, "capture_generation", None)
 
 
 class StageStats:
@@ -84,9 +95,12 @@ class StageStats:
 class PipelinedInferenceStage:
     """Chain of single-worker stages with one frame in flight per stage."""
 
-    # A pending frame older than this belongs to a stalled or restarted
-    # capture; never surface it as an earlier frame.
+    # A frame is only delivered within this age, measured from its own
+    # submission. Waiting for it never exceeds the remaining budget; a frame
+    # that misses it belongs to a stalled worker and is discarded.
     MAX_PENDING_AGE_S = 0.5
+    # Bound for synchronous drains at capture start/stop and policy changes.
+    DRAIN_TIMEOUT_S = 2.0
 
     def __init__(self, first: Callable[[Any, int, int], Any],
                  *rest: Callable[[Any], Any]):
@@ -95,6 +109,10 @@ class PipelinedInferenceStage:
         self._lock = threading.Lock()
         self._executors: list[ThreadPoolExecutor] | None = None
         self._pending: deque[_Pending] = deque()
+        # Discarded frames whose stage jobs are still running. New frames
+        # wait for them (by being skipped, never by blocking) so a stalled
+        # worker cannot build a backlog.
+        self._abandoned: list[Future] = []
 
     @property
     def depth(self) -> int:
@@ -131,54 +149,83 @@ class PipelinedInferenceStage:
                     self._timed(index, stage, previous.result()))
         return future
 
-    def advance(self, frame, width: int, height: int) -> StagedFrame | None:
+    def _abandon_locked(self) -> None:
+        """Discard every queued frame without waiting for its jobs."""
+        self._abandoned.extend(pending.future for pending in self._pending)
+        self._pending.clear()
+
+    def advance(self, frame, width: int, height: int,
+                source: Any = None) -> StagedFrame | None:
         """Queue ``frame`` and return the oldest frame once ``depth`` are queued.
 
         Returns None while the pipeline (re)fills: on the first frames, after
-        a size change, or after a stale pending frame; the caller decides how
-        to fill that slot. Exceptions from a stage propagate to the caller for
-        the frame that raised them, matching the serial path.
+        a size or capture-generation change, after a stale or late frame, and
+        while discarded jobs are still finishing. The returned frame carries
+        its own ``source``. The wait for it is bounded by its remaining age
+        budget. Exceptions from a stage propagate to the caller for the frame
+        that raised them, matching the serial path.
         """
         with self._lock:
             newest = self._pending[-1] if self._pending else None
             if newest is not None and (
                 (newest.width, newest.height) != (width, height)
+                or _generation(newest.source) != _generation(source)
                 or time.monotonic() - newest.submitted > self.MAX_PENDING_AGE_S
             ):
-                # Stages stay ordered: let stale jobs finish before the next
-                # frame may touch the per-stage matte history.
-                self._drain_locked()
+                # Never surface a frame from another size or capture.
+                # Stage executors stay ordered, so the discarded jobs still
+                # finish before any newer frame touches the matte history.
+                self._abandon_locked()
+            self._abandoned = [f for f in self._abandoned if not f.done()]
+            if self._abandoned:
+                return None
             future = self._submit(frame, width, height)
-            self._pending.append(_Pending(frame, width, height, future, time.monotonic()))
+            self._pending.append(
+                _Pending(frame, width, height, source, future, time.monotonic()))
             oldest = (self._pending.popleft()
                       if len(self._pending) > self.depth else None)
         if oldest is None:
             return None
-        return StagedFrame(oldest.frame, oldest.future.result(),
-                           oldest.width, oldest.height)
-
-    def take_oldest(self) -> StagedFrame | None:
-        """Wait for the oldest queued frame and remove it from the pipeline."""
-        with self._lock:
-            pending = self._pending.popleft() if self._pending else None
-        if pending is None:
+        remaining = oldest.submitted + self.MAX_PENDING_AGE_S - time.monotonic()
+        try:
+            prepared = oldest.future.result(timeout=max(0.0, remaining))
+        except FutureTimeout:
+            with self._lock:
+                self._abandoned.append(oldest.future)
+                self._abandon_locked()
             return None
-        return StagedFrame(pending.frame, pending.future.result(),
-                           pending.width, pending.height)
+        return StagedFrame(oldest.frame, prepared, oldest.width, oldest.height,
+                           oldest.source)
 
     @property
     def active(self) -> bool:
         with self._lock:
-            return bool(self._pending)
+            return bool(self._pending or self._abandoned)
 
-    def drain(self) -> None:
-        """Finish and discard every in-flight frame."""
+    def drain(self, timeout: float | None = None) -> bool:
+        """Discard every in-flight frame and wait for its jobs to finish.
+
+        Used before matte state is reset (capture start/stop, switching to
+        the async worker), so no stage job runs alongside the reset. Waits at
+        most ``timeout`` seconds (DRAIN_TIMEOUT_S by default); returns False
+        if a job was still running then.
+        """
         with self._lock:
-            self._drain_locked()
-
-    def _drain_locked(self) -> None:
-        while self._pending:
-            self._wait_quietly(self._pending.popleft().future)
+            self._abandon_locked()
+            futures, self._abandoned = self._abandoned, []
+        deadline = time.monotonic() + (self.DRAIN_TIMEOUT_S if timeout is None else timeout)
+        unfinished = []
+        for future in futures:
+            try:
+                future.result(timeout=max(0.0, deadline - time.monotonic()))
+            except FutureTimeout:
+                unfinished.append(future)
+            except Exception:
+                pass
+        if unfinished:
+            with self._lock:
+                self._abandoned.extend(unfinished)
+        return not unfinished
 
     def shutdown(self) -> None:
         self.drain()
@@ -186,10 +233,3 @@ class PipelinedInferenceStage:
             executors, self._executors = self._executors, None
         for executor in executors or ():
             executor.shutdown(wait=True, cancel_futures=True)
-
-    @staticmethod
-    def _wait_quietly(future: Future) -> None:
-        try:
-            future.result()
-        except Exception:
-            pass

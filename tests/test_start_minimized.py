@@ -230,6 +230,7 @@ class HiddenStartupPipelineTests(unittest.TestCase):
                     _use_nvdec=False,
                     _process_frame=mock.Mock(),
                     _process_effect_frame=mock.Mock(),
+                    _reset_inference_stage=mock.Mock(),
                     _update_alpha=mock.Mock(),
                     _on_recording_error=mock.Mock(),
                     _on_capture_error=mock.Mock(),

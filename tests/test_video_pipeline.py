@@ -1712,3 +1712,100 @@ with tempfile.TemporaryDirectory() as directory, \\
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DelayedEffectCallbackTests(unittest.TestCase):
+    """A delayed effect result keeps its own frame's timing and generation."""
+
+    def _pipeline(self, callback):
+        from nvbroadcast.video.pipeline import EffectFrameSource  # noqa: F401
+        pipeline = VideoPipeline()
+        pipeline._running = True
+        pipeline._vcam_enabled = True
+        pipeline._width, pipeline._height = 2, 1
+        pipeline._capture_generation = 5
+        pipeline._vcam_appsrc = mock.Mock()
+        pipeline.set_effect_callback(callback, delayed=True)
+        return pipeline
+
+    @staticmethod
+    def _sample(pts, marker):
+        buffer = Gst.Buffer.new_wrapped(bytes((marker, 0, 0, 255)) * 2)
+        buffer.pts = pts
+        buffer.duration = 33
+        sample = mock.Mock()
+        sample.get_buffer.return_value = buffer
+        appsink = mock.Mock()
+        appsink.emit.return_value = sample
+        return appsink
+
+    def test_output_uses_the_source_frame_timing_and_recording_event(self):
+        from nvbroadcast.video.pipeline import DelayedEffectOutput
+        held = []
+
+        def callback(frame, _w, _h, source):
+            held.append((frame, source))
+            if len(held) < 2:
+                return DelayedEffectOutput(None, None)
+            frame, source = held.pop(0)
+            return DelayedEffectOutput(frame, source)
+
+        pipeline = self._pipeline(callback)
+        pipeline._recording = True
+        pipeline._rec_appsrc = mock.Mock()
+        pushed, recorded = [], []
+        pipeline._vcam_appsrc.emit.side_effect = lambda _s, buf: pushed.append(buf.pts)
+        with mock.patch.object(pipeline, "_capture_recording_time",
+                               side_effect=lambda sample, *_a: ("event", sample.get_buffer().pts)), \
+             mock.patch.object(pipeline, "_push_recording_frame",
+                               side_effect=lambda out, dur, capture_time: recorded.append((out[0], capture_time))):
+            pipeline._on_effects_sample(self._sample(1000, 1), 5)
+            self.assertEqual(pushed, [])  # nothing ready, nothing emitted
+            pipeline._on_effects_sample(self._sample(2000, 2), 5)
+        self.assertEqual(pushed, [1000])
+        self.assertEqual(recorded, [(1, ("event", 1000))])
+        self.assertEqual(pipeline._latest_frame[0], 1)
+
+    def test_result_from_a_replaced_generation_is_dropped(self):
+        from nvbroadcast.video.pipeline import DelayedEffectOutput, EffectFrameSource
+        stale = EffectFrameSource(10, 33, None, 4)
+        pipeline = self._pipeline(
+            lambda frame, _w, _h, _source: DelayedEffectOutput(frame, stale))
+        pipeline._on_effects_sample(self._sample(2000, 2), 5)
+        pipeline._vcam_appsrc.emit.assert_not_called()
+        self.assertIsNone(pipeline._latest_frame)
+
+
+class DelayedEffectCallbackGpuMixedTests(unittest.TestCase):
+    def _run(self, result_for):
+        from nvbroadcast.video.pipeline import DelayedEffectOutput
+        processor = mock.Mock()
+        processor.configure.return_value = True
+        processor.download_bgra.return_value = mock.Mock(tobytes=lambda: b"\x01" * 32)
+        processor.download_yuy2.return_value = mock.Mock(tobytes=lambda: b"\x02" * 16)
+        pipeline = GpuPathFailureBridgingTests._make_pipeline(self, processor)
+        pipeline._frame_plan = lambda: (False, False, True)  # mixed mode
+        pipeline._capture_generation = 3
+        pipeline.set_effect_callback(
+            lambda frame, _w, _h, source: result_for(DelayedEffectOutput, source),
+            delayed=True)
+        appsink = GpuPathFailureBridgingTests._make_appsink()
+        buf = appsink.emit.return_value.get_buffer.return_value
+        buf.pts = 900
+        buf.map.return_value = (True, mock.Mock(data=b"\x00" * 12))
+        pipeline._on_effects_sample_gpu(appsink, 3)
+        return pipeline, processor
+
+    def test_no_ready_frame_emits_nothing_instead_of_the_raw_source(self):
+        pipeline, processor = self._run(lambda result, _source: result(None, None))
+        pipeline._vcam_appsrc.emit.assert_not_called()
+        processor.set_output_bgra.assert_not_called()
+        self.assertEqual(pipeline._gpu_path_errors, 0)
+
+    def test_delayed_frame_is_pushed_with_its_own_timestamp(self):
+        from dataclasses import replace
+        pipeline, processor = self._run(
+            lambda result, source: result(b"\x05" * 32, replace(source, pts=400)))
+        processor.set_output_bgra.assert_called_once_with(b"\x05" * 32)
+        buffer = pipeline._vcam_appsrc.emit.call_args.args[1]
+        self.assertEqual(buffer.pts, 400)

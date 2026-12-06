@@ -4,13 +4,12 @@
 
 Changes accepted after the v1.5.5 release freeze will be recorded here.
 
-- **Keep AI effects on the GPU when the system also ships cuDNN** - cuDNN
-  loads its sub-libraries by full version first, so a distribution cuDNN of
-  the same version (for example CachyOS/Arch `cudnn`, pulled in by
-  `onnxruntime-cuda`) was mixed into the bundled one. Every convolution then
-  failed and ONNX Runtime silently moved background inference to the CPU
-  (about 2 fps for DocZeus at 1080p). Versioned aliases now keep those loads
-  inside the bundled runtime, and a CPU fallback is logged as a warning.
+- **Keep RVM convolutions on CUDA beside a system cuDNN** - Load the wheel cuDNN
+  through versioned aliases in a private per-user directory, so its
+  sub-library lookups no longer reach a distribution cuDNN of the same version
+  (Arch/CachyOS `cudnn`). Previously every convolution failed and ONNX Runtime
+  silently ran RVM on CPU. Read-only wheel directories are supported, and a
+  runtime CPU fallback is now logged together with any second cuDNN build.
 - **Prefer performance cores on hybrid Intel CPUs** - The video stages stay
   off efficiency cores, which paced the whole pipeline to the slowest core.
   Set `NVBROADCAST_CPU_AFFINITY=all` to keep the default scheduling.
@@ -21,6 +20,9 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
   fringe cleanup runs alongside the final matte. Every composite still uses
   its own frame's matte and each stage keeps its history in frame order, so
   rendered frames are unchanged; output trails capture by up to three frames.
+  Each delayed frame keeps its own capture timestamp and capture generation
+  for the virtual camera and recordings, frames from a replaced capture are
+  dropped, and waiting for a frame is bounded by its 500 ms age limit.
   Several full-frame matte steps also avoid redundant temporaries with
   bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
   the serial path.

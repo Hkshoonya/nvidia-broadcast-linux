@@ -53,7 +53,7 @@ class CaptureErrorStateTests(unittest.TestCase):
         )
         self.App = selected_class(
             "src/nvbroadcast/app.py", "NVBroadcastApp",
-            {"_on_capture_error", "stop_pipeline", "_sync_tray_status",
+            {"_on_capture_error", "stop_pipeline", "_reset_inference_stage", "_sync_tray_status",
              "start_pipeline", "_queue_pipeline_restart", "_restart_after_stop",
              "_clear_finished_teardown", "_on_recording_finalized", "is_recording"},
             {"GLib": self.glib},

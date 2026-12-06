@@ -9,19 +9,19 @@
   "runtimes": [
     {
       "ref": "runtime/org.gnome.Platform/x86_64/50",
-      "commit": "4337a389125f814785bd83f4ace01da5b6baa80fdcf5a9c81e60dcd03896c067",
+      "commit": "ac43a2a40ddb855048f7d8e42c1cfd6ae2d0ad7d88b09939f5dc371a3735f464",
       "ca_sha256": "aed9738e514a48f682f4bac015a400800979d496a7c9cdc1e1c66bdedb353c0d"
     },
     {
       "ref": "runtime/org.gnome.Sdk/x86_64/50",
-      "commit": "eb50b0d668d379b1dbfc9acb153425b6100390a94368b0c395ddad3a7d0f64a6",
+      "commit": "cd563444e321f8e8dd90a3b8195d6a7c8c6d92bb2868872420a1d460e4665502",
       "ca_sha256": "aed9738e514a48f682f4bac015a400800979d496a7c9cdc1e1c66bdedb353c0d"
     }
   ],
   "extensions": [
     {
       "ref": "runtime/org.freedesktop.Platform.codecs-extra/x86_64/25.08-extra",
-      "commit": "4ac6fc6727e278ddff768b8996a9240ef3f40becead3b70289faa43314934c5b",
+      "commit": "3bf3b955b0227dc63cc89d9b450a03559cf0700b6e04eeb08964d39642dc58ad",
       "extension_of": "runtime/org.freedesktop.Platform/x86_64/25.08"
     }
   ]
