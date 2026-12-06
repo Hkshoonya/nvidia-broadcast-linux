@@ -120,9 +120,9 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
     ),
     Contributor(
         "Braden Conrad", "bconrad162", tier=ContributionTier.CONTRIBUTOR,
-        areas=("Snap compatibility", "CUDA runtime", "Audio processing"),
-        summary="Snap module detection, CUDA library loading, and DeepFilterNet timing.",
-        evidence=_pull_requests(216, 218, 219),
+        areas=("Snap compatibility", "CUDA runtime", "Audio processing", "CPU inference"),
+        summary="Snap module detection, CUDA loading, DeepFilterNet timing, and opt-in CPU tuning.",
+        evidence=_pull_requests(216, 217, 218, 219),
     ),
     Contributor(
         "MrElmida", "MrElmida", tier=ContributionTier.CONTRIBUTOR,
