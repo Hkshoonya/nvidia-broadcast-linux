@@ -147,7 +147,7 @@ parts:
       - psutil
       - Pillow>=13.0.0
       - certifi>=2026.10.19
-      - filelock>=4.2.1
+      - filelock>=4.3.0
       - urllib3>=2.8.0
       - requests
     stage-packages:

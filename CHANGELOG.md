@@ -12,6 +12,20 @@ candidate acceptance are recorded separately in
 [the release notes](docs/RELEASE_NOTES_1.5.5.md). Published v1.5.4 artifacts
 retain their recorded identities.
 
+- **Start in the tray** - Use `nvbroadcast --minimized` after initial setup.
+  A second launch shows the window. The app also shows it when the tray is
+  unavailable or disappears ([#210](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/210)).
+- **Preserve Beauty effects across processing paths** - Apply enhancement and
+  edge darkening when fused processing falls back, and run Beauty on the
+  selected GPU ([#212](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/212),
+  [#213](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/213)).
+- **Align partial noise removal** - Mix time-aligned audio at partial
+  DeepFilterNet strengths to prevent the short echo. Full-strength output is
+  unchanged ([#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)).
+- **Improve runtime startup** - Retry NVIDIA wheel loads in dependency order,
+  handle denied `lsmod` on Snap, and isolate source-install verification from
+  inherited TensorFlow and Keras packages
+  ([#223](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/223)).
 - **Recognize contribution scope in app credits** - Show Core Maintainers,
   Project Sponsors, Major Feature Contributors and Contributors with concise
   accepted-work summaries and evidence, preserving cumulative authorship and
