@@ -1,17 +1,46 @@
-name: Verify retained v1.5.5 ARM64 Snap upgrade
+name: Verify Store candidates for v1.5.5
 
 on:
   workflow_dispatch:
+    inputs:
+      amd64_revision:
+        type: string
+        required: true
+      amd64_sha3:
+        type: string
+        required: true
+      arm64_revision:
+        type: string
+        required: true
+      arm64_sha3:
+        type: string
+        required: true
 
 permissions:
-  actions: read
   contents: read
 
 jobs:
   verify:
     if: github.repository == 'Hkshoonya/nvidia-broadcast-linux' && github.ref == 'refs/heads/verify/v1.5.5-arm64-snap'
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            machine: x86_64
+            runner: ubuntu-24.04
+            previous: '192'
+          - arch: arm64
+            machine: aarch64
+            runner: ubuntu-24.04-arm
+            previous: '191'
+    env:
+      EXPECTED_MACHINE: ${{ matrix.machine }}
+      PREVIOUS_REVISION: ${{ matrix.previous }}
+      EXPECTED_REVISION: ${{ matrix.arch == 'amd64' && inputs.amd64_revision || inputs.arm64_revision }}
+      EXPECTED_SHA3: ${{ matrix.arch == 'amd64' && inputs.amd64_sha3 || inputs.arm64_sha3 }}
     defaults:
       run:
         shell: bash
@@ -20,40 +49,34 @@ jobs:
         with:
           persist-credentials: false
 
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8
-        with:
-          artifact-ids: '15900022091'
-          run-id: '47444810304'
-          github-token: ${{ github.token }}
-          path: ${{ runner.temp }}/arm64-snap
-          digest-mismatch: error
-
-      - name: Seed settings through the published ARM64 Snap
+      - name: Seed settings on the current stable Store revision
         run: |
           set -euo pipefail
-          test "$(uname -m)" = aarch64
+          test "$(uname -m)" = "$EXPECTED_MACHINE"
+          [[ "$EXPECTED_REVISION" =~ ^[1-9][0-9]{0,8}$ ]]
+          [[ "$EXPECTED_SHA3" =~ ^[0-9a-f]{96}$ ]]
           sudo snap install nvbroadcast --channel=stable
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = '1.5.4 191'
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = "1.5.4 $PREVIOUS_REVISION"
           sudo snap connect nvbroadcast:camera
           sudo snap connect nvbroadcast:audio-record
-          common="$HOME/snap/nvbroadcast/common"
-          install -d -m 0700 "$common/arm64-qualification"
-          install -m 0600 scripts/verify_arm64_snap_settings.py "$common/arm64-qualification/settings.py"
+          qualified="$HOME/snap/nvbroadcast/common/arm64-qualification"
+          install -d -m 0700 "$qualified"
+          install -m 0600 scripts/verify_arm64_snap_settings.py "$qualified/settings.py"
           snap run --shell nvbroadcast -c '
             set -eu
             exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
               "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" seed
           '
 
-      - name: Upgrade to the exact candidate and check settings and strict device plugs
+      - name: Upgrade to the candidate and authenticate the installed Snap
         run: |
           set -euo pipefail
-          test "$(uname -m)" = aarch64
-          snap_path="$RUNNER_TEMP/arm64-snap/nvbroadcast_1.5.5_arm64.snap"
-          test "$(stat -c '%s' "$snap_path")" = 275566592
-          printf '%s  %s\n' d6c1b7814e1ee69a3d59a9d59ede6114b9e257be03782f4a5d0186384e0e1729 "$snap_path" | sha256sum -c -
-          sudo snap install --dangerous "$snap_path"
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2}')" = '1.5.5'
+          sudo snap refresh nvbroadcast --channel=candidate
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3, $4}')" = "1.5.5 $EXPECTED_REVISION latest/candidate"
+          archive="/var/lib/snapd/snaps/nvbroadcast_$EXPECTED_REVISION.snap"
+          installed_digest=$(sudo openssl dgst -sha3-384 -r "$archive" | awk '{print $1}')
+          test "$installed_digest" = "$EXPECTED_SHA3"
+          printf 'Verified Store revision %s sha3-384 %s\n' "$EXPECTED_REVISION" "$installed_digest"
           snap run --shell nvbroadcast -c '
             set -eu
             snapctl is-connected camera
@@ -105,11 +128,11 @@ jobs:
       - name: Record and decode generated audio and video in strict confinement
         run: timeout 90s snap run nvbroadcast --recording-smoke
 
-      - name: Roll back to the Store revision and check its settings
+      - name: Roll back and verify the stable revision and settings
         run: |
           set -euo pipefail
-          sudo snap revert nvbroadcast --revision=191
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = '1.5.4 191'
+          sudo snap revert nvbroadcast --revision="$PREVIOUS_REVISION"
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = "1.5.4 $PREVIOUS_REVISION"
           snap run --shell nvbroadcast -c '
             set -eu
             snapctl is-connected camera

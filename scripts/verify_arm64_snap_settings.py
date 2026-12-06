@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import sys
 
 from nvbroadcast.core.config import load_config, save_config
@@ -20,7 +21,8 @@ def main():
     receipt = Path(os.environ["SNAP_USER_COMMON"]) / "arm64-qualification/settings.sha256"
     config = load_config()
     if action == "seed":
-        assert (version, revision) == ("1.5.4", "191")
+        previous_revision = {"aarch64": "191", "x86_64": "192"}[platform.machine()]
+        assert (version, revision) == ("1.5.4", previous_revision)
         assert not CONFIG_FILE.exists()
         config.video.width, config.video.height, config.video.fps = 800, 600, 25
         config.audio.noise_intensity = 0.37

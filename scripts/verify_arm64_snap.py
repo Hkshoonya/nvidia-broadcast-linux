@@ -1,5 +1,6 @@
 """Qualification probe run inside the exact installed ARM64 Snap profile."""
 import hashlib
+from importlib.metadata import version
 import json
 import math
 import os
@@ -27,8 +28,9 @@ def verify_input(path, size, sha256):
 
 def main():
     architecture = platform.machine()
-    assert architecture in {"aarch64", "arm64"}
+    assert architecture in {"aarch64", "x86_64"}
     assert os.environ["SNAP_VERSION"] == "1.5.5"
+    assert version("filelock") == "4.3.3"
     common = Path(os.environ["SNAP_USER_COMMON"])
     handoff = common / "arm64-qualification"
     (handoff / "verify.pid").write_text(str(os.getpid()))
