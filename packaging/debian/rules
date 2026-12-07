@@ -10,6 +10,8 @@ override_dh_auto_install:
 		$(CURDIR)/debian/nvbroadcast/opt/nvbroadcast/
 	install -Dm 755 scripts/install_runtime_variant.py \
 		$(CURDIR)/debian/nvbroadcast/opt/nvbroadcast/scripts/install_runtime_variant.py
+	install -Dm 644 scripts/setup_linux_native_runtime.py \
+		$(CURDIR)/debian/nvbroadcast/opt/nvbroadcast/scripts/setup_linux_native_runtime.py
 
 	# Models directory (AI models downloaded on first run)
 	install -d $(CURDIR)/debian/nvbroadcast/opt/nvbroadcast/models

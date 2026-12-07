@@ -10,10 +10,12 @@ import base64
 import json
 import os
 import signal
+import sys
 import threading
 import time
 
 from nvbroadcast.audio.pipeline import AudioPipeline
+from nvbroadcast.audio.virtual_mic import create_virtual_mic, pulse_capture_source_available
 from nvbroadcast.audio.voice_fx import VoiceFXSettings
 
 
@@ -23,7 +25,7 @@ def _decode_state(payload: str) -> dict:
 
 
 def _build_pipeline(state: dict) -> AudioPipeline:
-    pipeline = AudioPipeline(manage_virtual_mic=False, use_helper_process=False)
+    pipeline = AudioPipeline(manage_virtual_mic=False, use_helper_process=False, poll_pulse_bus=True)
     pipeline.configure(
         mic_device=state.get("mic_device", ""),
         sample_rate=int(state.get("sample_rate", 48000)),
@@ -52,6 +54,22 @@ def _build_pipeline(state: dict) -> AudioPipeline:
     return pipeline
 
 
+def _start_ready(pipeline, stop_event, requested):
+    if not requested():
+        return False
+    pipeline.start()
+    if not pipeline._running or not pipeline.uses_pulse_transport:
+        return pipeline._running
+
+    deadline = time.monotonic() + 4.0
+    while requested() and not pipeline.pulse_transport_failed():
+        if pipeline.pulse_transport_ready():
+            return True
+        if time.monotonic() >= deadline or stop_event.wait(0.2):
+            break
+    return False
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the isolated nvbroadcast audio worker")
     parser.add_argument("--state-b64", required=True, help="Base64-encoded JSON pipeline state")
@@ -68,19 +86,66 @@ def main(argv: list[str] | None = None) -> int:
     def _handle_signal(_signum, _frame):
         stop_event.set()
 
+    def requested():
+        return not stop_event.is_set() and (not args.parent_pid or os.getppid() == args.parent_pid)
+
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    pipeline = _build_pipeline(_decode_state(args.state_b64))
-    pipeline.start()
-    if not pipeline._running:
+    state = _decode_state(args.state_b64)
+    selected_source = state.get("mic_device", "")
+    retry_delay = 0.5
+    try:
+        pipeline = _build_pipeline(state)
+    except Exception as exc:
+        print(f"[NV Broadcast] Audio helper could not build capture: {exc}", file=sys.stderr, flush=True)
         return 1
 
     try:
-        while not stop_event.wait(0.2):
-            if args.parent_pid and os.getppid() != args.parent_pid:
+        if pipeline.uses_pulse_transport and selected_source.isdigit():
+            print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", file=sys.stderr, flush=True)
+            return 1
+        ready = _start_ready(pipeline, stop_event, requested)
+        if not requested():
+            return 0
+        if not ready:
+            if not pipeline.uses_pulse_transport:
+                return 1
+            print("[NV Broadcast] Pulse audio unavailable at startup; waiting to recover", flush=True)
+            pipeline.stop()
+        retry_at = time.monotonic() + retry_delay
+
+        while not stop_event.wait(0.2) and requested():
+            if ready:
+                if pipeline.pulse_transport_failed():
+                    print("[NV Broadcast] Pulse audio disconnected; waiting to recover", flush=True)
+                    pipeline.stop()
+                    ready = False
+                    retry_at = time.monotonic() + retry_delay
+                continue
+
+            if time.monotonic() < retry_at:
+                continue
+            # A reconnected server can precede the selected device. Wait for
+            # that device so a rebuild cannot use an unrelated default mic.
+            if (pulse_capture_source_available(selected_source) and requested()
+                    and create_virtual_mic(should_continue=requested) and requested()):
+                try:
+                    pipeline.build()
+                except Exception as exc:
+                    print(f"[NV Broadcast] Audio helper could not rebuild capture: {exc}", file=sys.stderr, flush=True)
+                    return 1
+                ready = _start_ready(pipeline, stop_event, requested)
+                if not ready:
+                    pipeline.stop()
+            if not requested():
                 break
-            pass
+            if ready:
+                print("[NV Broadcast] Pulse audio recovered", flush=True)
+                retry_delay = 0.5
+            else:
+                retry_delay = min(retry_delay * 2, 4.0)
+                retry_at = time.monotonic() + retry_delay
     finally:
         pipeline.stop()
     return 0

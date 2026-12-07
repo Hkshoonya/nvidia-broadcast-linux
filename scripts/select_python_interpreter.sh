@@ -218,7 +218,10 @@ print_install_guidance() {
 print_python315_guidance() {
     echo "Python 3.15 requires experimental source-built CPU dependencies: av>=16,<17 and onnxruntime>=1.24.4,<1.25." >&2
     echo "The pinned CUDA dependencies also lack Python 3.15 wheels; CUDA and TensorRT are not enabled on 3.15." >&2
-    echo "See docs/PYTHON315.md to build wheels, then use --experimental-python315 --python /path/to/python3.15." >&2
+    printf '%s\n' \
+        'Build the local wheels as described in docs/PYTHON315.md.' \
+        '  ./install.sh --python /path/to/python3.15 --experimental-python315 \' \
+        '    --wheelhouse "$PWD/build/python315-wheels" --runtime cpu' >&2
 }
 
 print_desktop_binding_guidance() {
@@ -286,6 +289,7 @@ done
 
 if [ "$REQUIRE_DESKTOP_BINDINGS" = true ] && [ "$SAW_MISSING_DESKTOP_BINDINGS" = true ]; then
     echo "ERROR: No CPython $SUPPORTED_PYTHON_RANGE interpreter can import the required desktop bindings." >&2
+    if [ "$SAW_PYTHON315" = true ]; then print_python315_guidance; fi
     print_desktop_binding_guidance
     exit 1
 fi

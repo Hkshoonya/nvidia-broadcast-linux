@@ -398,8 +398,7 @@ yum() { repo_install "$@"; }
             "install.sh",
             "install_macos.sh",
             "scripts/setup_macos_runtime.sh",
-            "packaging/debian/postinst",
-            "packaging/rpm/nvbroadcast.spec",
+            "scripts/setup_linux_native_runtime.py",
             ".github/workflows/pr-checks.yml",
             ".github/workflows/build-packages.yml",
         )
@@ -429,7 +428,7 @@ yum() { repo_install "$@"; }
         rpm_spec = (
             REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec"
         ).read_text()
-        self.assertEqual(rpm_spec.count("export PYTHONNOUSERSITE=1"), 3)
+        self.assertEqual(rpm_spec.count("export PYTHONNOUSERSITE=1"), 2)
         self.assertIn("Environment=PYTHONNOUSERSITE=1", rpm_spec)
 
     def test_source_installer_does_not_auto_enable_headless_vcam_service(self):
@@ -505,8 +504,7 @@ yum() { repo_install "$@"; }
             REPO_ROOT / "install.sh",
             REPO_ROOT / "install_macos.sh",
             REPO_ROOT / "setup_deps.sh",
-            REPO_ROOT / "packaging" / "debian" / "postinst",
-            REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec",
+            REPO_ROOT / "scripts" / "setup_linux_native_runtime.py",
             REPO_ROOT / "scripts" / "setup_macos_runtime.sh",
         )
         for installer in installers:
@@ -1168,20 +1166,19 @@ yum() { repo_install "$@"; }
         rpm_spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
         rpm_postinst = rpm_spec.split("%post", 1)[1].split("%preun", 1)[0]
         for postinst in (deb_postinst, rpm_postinst):
-            self.assertIn('RUNTIME_VARIANT="cpu"', postinst)
-            self.assertIn('RUNTIME_VARIANT="cuda"', postinst)
-            self.assertIn('rm -rf --', postinst)
-            self.assertIn('install_runtime_variant.py', postinst)
-            self.assertIn('--meeting-backends faster', postinst)
-            self.assertIn('recreating clean CPU environment', postinst)
-            self.assertNotIn('[cuda]"', postinst)
+            self.assertIn("setup_linux_native_runtime.py", postinst)
+        setup = (REPO_ROOT / "scripts" / "setup_linux_native_runtime.py").read_text()
+        self.assertIn("install_runtime_variant.py", setup)
+        self.assertIn('"--meeting-backends", "faster"', setup)
+        self.assertIn("recreating clean CPU environment", setup)
+        self.assertNotIn("openai-whisper", setup)
         self.assertIn("pkill -f", rpm_spec.split("%pre", 1)[1].split("%post", 1)[0])
         self.assertNotIn('pkill -f "nvbroadcast"', rpm_spec)
 
     @staticmethod
     def _run_native_postinstall(
         postinstall, *, gpu, cuda_status, cpu_status, shell="/bin/sh",
-        fail_stage="", fail_once=False,
+        fail_stage="", fail_once=False, previous="none", post_argument="configure",
     ):
         with tempfile.TemporaryDirectory(prefix="nvb-native-postinstall-") as tmp:
             root = Path(tmp)
@@ -1191,6 +1188,30 @@ yum() { repo_install "$@"; }
             calls.touch()
             for name in ("modprobe.d", "modules-load.d"):
                 (root / name).mkdir()
+            application = root / "application"
+            scripts = application / "scripts"
+            scripts.mkdir(parents=True)
+            shutil.copyfile(REPO_ROOT / "scripts/setup_linux_native_runtime.py",
+                            scripts / "setup_linux_native_runtime.py")
+            active = application / ".venv"
+            pending = application / ".native-runtime-pending"
+            if previous == "installed":
+                active.mkdir()
+                (active / "old-runtime").write_text("retained")
+            elif previous == "interrupted-copy":
+                active.mkdir()
+                (active / "old-runtime").write_text("retained")
+                copying = pending / "copying"
+                copying.mkdir(parents=True)
+                (copying / "partial-runtime").touch()
+            elif previous.startswith("interrupted-"):
+                pending.mkdir()
+                (pending / "building").touch()
+                active.mkdir()
+                (active / "partial-runtime").touch()
+                if previous == "interrupted-upgrade":
+                    (pending / "previous").mkdir()
+                    (pending / "previous" / "old-runtime").write_text("retained")
             for name in ("mkdir", "cp", "grep"):
                 (commands / name).symlink_to(shutil.which(name))
             stage_check = (
@@ -1206,15 +1227,13 @@ yum() { repo_install "$@"; }
                 '}\n'
             )
             stubs = {
-                "rm": (
-                    'if [ "$3" = "$NVB_TEST_VENV" ]; then\n'
-                    '  record_stage cleanup || exit $?\n'
-                    'fi\n'
-                    f'exec {shlex.quote(shutil.which("rm"))} "$@"\n'
-                ),
+                "rm": f'exec {shlex.quote(shutil.which("rm"))} "$@"\n',
                 "uname": "printf '%s\\n' x86_64\n",
                 "modprobe": 'printf "%s\\n" integration >> "$NVB_TEST_CALLS"\n',
                 "python3": (
+                    'case "$1" in\n'
+                    '  */setup_linux_native_runtime.py) exec "$NVB_TEST_PYTHON_INTERPRETER" "$@" ;;\n'
+                    'esac\n'
                     # A failed venv command can leave usable files behind.
                     'mkdir -p "$3/bin"\n'
                     'cp "$NVB_TEST_PIP" "$3/bin/pip"\n'
@@ -1259,19 +1278,26 @@ yum() { repo_install "$@"; }
                 NVB_TEST_PYTHON=str(commands / "python"),
                 NVB_TEST_CUDA_STATUS=str(cuda_status),
                 NVB_TEST_CPU_STATUS=str(cpu_status),
-                NVB_TEST_VENV=str(root / "application" / ".venv"),
+                NVB_TEST_PYTHON_INTERPRETER=sys.executable,
                 NVB_TEST_FAIL_STAGE=fail_stage,
                 NVB_TEST_FAIL_ONCE="1" if fail_once else "0",
                 NVB_TEST_FAILED=str(root / "failed"),
             )
             result = subprocess.run(
-                [shell, "-c", script],
+                [shell, "-c", script, "nvbroadcast-postinstall", post_argument],
                 env=environment,
                 capture_output=True,
                 text=True,
                 timeout=10,
             )
-            return result, calls.read_text().splitlines()
+            return result, calls.read_text().splitlines(), {
+                "active": active.exists(),
+                "old": (active / "old-runtime").is_file(),
+                "partial": (active / "partial-runtime").is_file(),
+                "installed": (active / "bin" / "python").is_file(),
+                "pending": pending.exists(),
+                "discarded": (application / ".native-runtime-discarded").exists(),
+            }
 
     def test_rpm_postinstall_propagates_failed_cpu_fallback(self):
         spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
@@ -1285,7 +1311,7 @@ yum() { repo_install "$@"; }
         )
         for gpu, cuda_status, cpu_status, expected_status, expected_calls in cases:
             with self.subTest(gpu=gpu, cuda_status=cuda_status, cpu_status=cpu_status):
-                result, calls = self._run_native_postinstall(
+                result, calls, _ = self._run_native_postinstall(
                     postinstall, gpu=gpu, cuda_status=cuda_status, cpu_status=cpu_status
                 )
                 self.assertEqual(result.returncode, expected_status, result.stderr)
@@ -1297,7 +1323,7 @@ yum() { repo_install "$@"; }
         deb_postinstall = (REPO_ROOT / "packaging" / "debian" / "postinst").read_text()
         spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
         rpm_postinstall = spec.split("\n%post\n", 1)[1].split("\n%preun\n", 1)[0]
-        stages = ["cleanup", "venv", "trust-bootstrap", "bootstrap"]
+        stages = ["venv", "trust-bootstrap", "bootstrap"]
         for package, postinstall, shell in (
             ("DEB", deb_postinstall, "/bin/bash"),
             ("RPM", rpm_postinstall, "/bin/sh"),
@@ -1307,7 +1333,7 @@ yum() { repo_install "$@"; }
                 for gpu, fail_once in ((False, False), (True, False), (True, True)):
                     with self.subTest(package=package, stage=fail_stage,
                                       gpu=gpu, fail_once=fail_once):
-                        result, calls = self._run_native_postinstall(
+                        result, calls, _ = self._run_native_postinstall(
                             postinstall, gpu=gpu, cuda_status=0, cpu_status=0,
                             shell=shell, fail_stage=fail_stage, fail_once=fail_once,
                         )
@@ -1318,6 +1344,109 @@ yum() { repo_install "$@"; }
                             self.assertNotEqual(result.returncode, 0, result.stdout)
                             expected = failed_attempt * (2 if gpu else 1)
                         self.assertEqual(calls, expected, result.stderr)
+
+    def test_native_install_failure_restores_only_the_last_working_runtime(self):
+        deb = (REPO_ROOT / "packaging/debian/postinst").read_text()
+        spec = (REPO_ROOT / "packaging/rpm/nvbroadcast.spec").read_text()
+        rpm = spec.split("\n%post\n", 1)[1].split("\n%preun\n", 1)[0]
+        for postinstall, shell in ((deb, "/bin/bash"), (rpm, "/bin/sh")):
+            for previous, cpu_status, retained in (
+                ("none", 1, False),
+                ("installed", 1, True),
+                ("interrupted-upgrade", 1, True),
+                ("interrupted-copy", 1, True),
+                ("interrupted-fresh", 1, False),
+                ("installed", 0, False),
+            ):
+                with self.subTest(shell=shell, previous=previous, cpu_status=cpu_status):
+                    result, calls, layout = self._run_native_postinstall(
+                        postinstall, gpu=True, cuda_status=1, cpu_status=cpu_status,
+                        shell=shell, previous=previous,
+                    )
+                    self.assertEqual(result.returncode, cpu_status, result.stderr)
+                    self.assertEqual(calls, ["cuda", "cpu"] + (["integration"] if not cpu_status else []))
+                    self.assertEqual(layout, {
+                        "active": retained or not cpu_status,
+                        "old": retained,
+                        "partial": False,
+                        "installed": not cpu_status,
+                        "pending": False,
+                        "discarded": False,
+                    })
+                    if retained:
+                        self.assertIn("Restored the previous Python runtime", result.stdout)
+
+    def test_debian_abort_calls_preserve_runtime_without_provisioning(self):
+        postinstall = (REPO_ROOT / "packaging/debian/postinst").read_text()
+        for argument in ("abort-upgrade", "abort-remove", "abort-deconfigure"):
+            with self.subTest(argument=argument):
+                result, calls, layout = self._run_native_postinstall(
+                    postinstall, gpu=True, cuda_status=1, cpu_status=1, shell="/bin/bash",
+                    previous="installed", post_argument=argument,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, [])
+                self.assertTrue(layout["old"])
+                self.assertFalse(layout["pending"])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Native package process locking needs Linux")
+    def test_native_retry_waits_for_provisioning_child_after_forced_stop(self):
+        import fcntl
+
+        helper = REPO_ROOT / "scripts/setup_linux_native_runtime.py"
+        with tempfile.TemporaryDirectory(prefix="nvb-native-interruption-") as tmp:
+            root = Path(tmp)
+            app = root / "app"
+            active = app / ".venv"
+            active.mkdir(parents=True)
+            (active / "old-runtime").write_text("retained")
+            commands = root / "commands"
+            commands.mkdir()
+            (commands / "uname").symlink_to(shutil.which("uname"))
+            stub = commands / "python3"
+            stub.write_text(
+                f"#!{sys.executable}\n"
+                "import os, sys, time\n"
+                "from pathlib import Path\n"
+                "fixture = Path(os.environ['NVB_TEST_FIXTURE'])\n"
+                "if os.environ['NVB_TEST_WAIT'] == '1':\n"
+                "    (fixture / 'writer-started').touch()\n"
+                "    deadline = time.monotonic() + 8\n"
+                "    while not (fixture / 'release-writer').exists():\n"
+                "        if time.monotonic() >= deadline:\n"
+                "            sys.exit(2)\n"
+                "        time.sleep(0.02)\n"
+                "    runtime = Path(sys.argv[3])\n"
+                "    runtime.mkdir(exist_ok=True)\n"
+                "    (runtime / 'orphan-write').touch()\n"
+                "sys.exit(1)\n"
+            )
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=str(commands), NVB_TEST_FIXTURE=str(root), NVB_TEST_WAIT="1")
+            argv = [sys.executable, str(helper), str(app)]
+            first = subprocess.Popen(argv, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 5
+                while not (root / "writer-started").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((root / "writer-started").exists())
+                first.kill()
+                first.wait(timeout=5)
+                with (app / ".native-runtime-lock").open("rb") as lock:
+                    with self.assertRaises(BlockingIOError):
+                        fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                (root / "release-writer").touch()
+                if first.poll() is None:
+                    first.kill()
+                    first.wait(timeout=5)
+            retry = subprocess.run(
+                argv, env=dict(env, NVB_TEST_WAIT="0"), capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(retry.returncode, 1, retry.stderr)
+            self.assertEqual((active / "old-runtime").read_text(), "retained")
+            self.assertFalse((active / "orphan-write").exists())
+            self.assertFalse((app / ".native-runtime-pending").exists())
 
     def test_virtual_camera_label_is_nvbroadcast_everywhere(self):
         constants = (REPO_ROOT / "src" / "nvbroadcast" / "core" / "constants.py").read_text()
@@ -1393,19 +1522,6 @@ yum() { repo_install "$@"; }
             self.assertIn(name, rpm_spec)
             self.assertIn(name, website)
             self.assertIn(name, ui_window)
-
-    def test_debian_postinst_installs_meeting_runtime(self):
-        postinst = (REPO_ROOT / "packaging" / "debian" / "postinst").read_text()
-        self.assertIn("install_runtime_variant.py", postinst)
-        self.assertIn("--meeting-backends faster", postinst)
-        self.assertNotIn("openai-whisper", postinst)
-
-    def test_rpm_postinst_installs_meeting_runtime(self):
-        spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
-        postinst = spec.split("%post", 1)[1].split("%preun", 1)[0]
-        self.assertIn("install_runtime_variant.py", postinst)
-        self.assertIn("--meeting-backends faster", postinst)
-        self.assertNotIn("openai-whisper", postinst)
 
     def test_rpm_uses_fedora_cairo_package_name(self):
         spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()

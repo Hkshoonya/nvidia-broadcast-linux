@@ -3468,7 +3468,8 @@ class NVBroadcastApp(Adw.Application):
         self.config.audio.mic_device = device
         save_config(self.config)
         if self._audio_pipeline is not None:
-            self._rebuild_audio_pipeline(restart=self._audio_pipeline._running)
+            restart = self._audio_pipeline._running or self._audio_pipeline.microphone_reselection_required
+            self._rebuild_audio_pipeline(restart=restart)
 
     def set_speaker_device(self, device: str):
         self.config.audio.speaker_device = device

@@ -112,6 +112,30 @@ def _pactl_short(kind: str) -> list[tuple[str, str]]:
     return entries
 
 
+def _pulse_source_labels() -> list[tuple[str, str]]:
+    """Return stable Pulse source names and their user-facing descriptions."""
+    try:
+        result = subprocess.run(
+            ["pactl", "--format=json", "list", "sources"],
+            capture_output=True, text=True, timeout=5, check=True,
+        )
+        sources = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        sources = None
+    if not isinstance(sources, list):
+        return [(name, "") for _, name in _pactl_short("sources")]
+
+    entries = []
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        name = source.get("name")
+        if isinstance(name, str) and name:
+            description = source.get("description")
+            entries.append((name, description.strip() if isinstance(description, str) else ""))
+    return entries
+
+
 def default_speaker_device() -> str:
     """Return the current default speaker sink identifier, if available."""
     if IS_MACOS:
@@ -163,22 +187,11 @@ def list_microphones() -> list[dict[str, str]]:
     except Exception:
         pass
 
-    # Fallback: pactl
     if not mics:
-        try:
-            result = subprocess.run(
-                ["pactl", "list", "sources", "short"],
-                capture_output=True, text=True, timeout=5
-            )
-            for line in result.stdout.strip().split("\n"):
-                parts = line.split("\t")
-                if len(parts) >= 2:
-                    device_id = parts[1]
-                    if "monitor" not in device_id.lower() and device_id != "nvbroadcast_mic":
-                        name = device_id.replace(".", " ").replace("_", " ")
-                        mics.append({"name": name, "device": device_id})
-        except Exception:
-            pass
+        for device_id, description in _pulse_source_labels():
+            if "monitor" not in device_id.lower() and device_id != "nvbroadcast_mic":
+                name = description or device_id.replace(".", " ").replace("_", " ")
+                mics.append({"name": name, "device": device_id})
 
     mics = _dedupe_devices(mics)
     if not mics:

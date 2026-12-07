@@ -173,9 +173,9 @@ Prevent accidental slider changes during page scrolling.
 
 ### Braden Conrad ([@bconrad162](https://github.com/bconrad162))
 
-**Areas:** Snap compatibility, CUDA runtime, Audio processing.
+**Areas:** Snap compatibility, CUDA runtime, Audio processing, CPU inference.
 
-Snap module detection, CUDA library loading, and DeepFilterNet timing.
+Snap module detection, CUDA loading, DeepFilterNet timing, and opt-in CPU tuning.
 
 - Detects the v4l2loopback module through sysfs and handles denied `lsmod`
   execution during strict Snap startup
@@ -184,16 +184,21 @@ Snap module detection, CUDA library loading, and DeepFilterNet timing.
   ([#216](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/216)).
 - Aligns dry and filtered audio in the DeepFilterNet strength blend
   ([#219](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/219)).
+- Benchmarked CPU inference thread counts and added an opt-in limit to balance
+  CPU use and throughput ([#217](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/217)).
 
 ### MrElmida ([@MrElmida](https://github.com/MrElmida))
 
-**Areas:** Source installation.
+**Areas:** Source installation; CUDA runtime.
 
-Keep distro TensorFlow out of source-install runtimes.
+Source runtime isolation and cuDNN sub-library compatibility.
 
 - Diagnosed a source-install verification failure involving distro TensorFlow
   and OpenSSL, then isolated the runtime from inherited TensorFlow and Keras
   packages ([#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)).
+- Reproduced CUDA inference falling back to CPU when the system and wheel
+  supplied different cuDNN libraries, then kept the versioned sub-library loads
+  within the selected wheel ([#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222)).
 
 ## Other Community Contributions
 

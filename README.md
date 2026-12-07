@@ -542,10 +542,9 @@ model loader opening it. The hash check does not prevent that race.
 nvbroadcast          # Launch GUI (first time: setup wizard)
 ```
 
-Development source for the next maintenance release also supports
-`nvbroadcast --minimized`. For a desktop autostart entry, append `--minimized`
-to its `Exec` command. This option is not included in the v1.5.4 packages or
-the frozen v1.5.5 candidate.
+v1.5.5 adds `nvbroadcast --minimized` for tray startup. For a desktop autostart
+entry, append `--minimized` to its `Exec` command. The published v1.5.4 packages
+predate this option.
 The saved automatic-start setting still controls broadcasting. First-run setup
 always opens normally. If a tray host is not available within 30 seconds, the
 window opens; it also opens if the tray disappears while startup-hidden.
@@ -601,6 +600,13 @@ full background effects, start the main NVbroadcast app first, then select the
 ---
 
 ## Troubleshooting
+
+To give other applications more CPU time while running CPU video effects, start
+Broadcast with an explicit ONNX thread limit, for example
+`NVBROADCAST_CPU_THREADS=4 nvbroadcast` (or
+`NVBROADCAST_CPU_THREADS=4 snap run nvbroadcast` for the Snap). Compare the
+preview FPS with your usual settings. ONNX Runtime chooses the default pool
+when the variable is unset.
 
 <details>
 <summary><strong>OBS shows v4l2loopback-000, an old camera name, or a blank feed</strong></summary>

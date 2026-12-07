@@ -497,6 +497,9 @@ class RuntimeVariantTests(unittest.TestCase):
                 install_runtime_variant, "run_pip"
             ) as run_pip,
             mock.patch.object(
+                install_runtime_variant, "prepare_cudnn_wheel"
+            ) as prepare_cudnn_wheel,
+            mock.patch.object(
                 install_runtime_variant, "validate_meeting_dependencies"
             ) as validate_meeting_dependencies,
             mock.patch.object(
@@ -518,6 +521,7 @@ class RuntimeVariantTests(unittest.TestCase):
                 ),
             ],
         )
+        prepare_cudnn_wheel.assert_called_once_with()
         validate_meeting_dependencies.assert_called_once_with(
             "cuda", "faster", development=False
         )
