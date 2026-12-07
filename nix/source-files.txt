@@ -228,6 +228,7 @@ scripts/recover_native_rpm.py
 scripts/release_smoke.py
 scripts/render_native_upgrade_helper.py
 scripts/select_python_interpreter.sh
+scripts/setup_linux_native_runtime.py
 scripts/setup_macos_runtime.sh
 scripts/setup_v4l2loopback.sh
 scripts/sign_macos_package.py
@@ -339,6 +340,7 @@ tests/test_capture_error_state.py
 tests/test_compositor_device.py
 tests/test_config_persistence.py
 tests/test_contributors.py
+tests/test_cpu_session_threads.py
 tests/test_deepfilter_blend_alignment.py
 tests/test_deepfilter_model.py
 tests/test_dependency_installer.py

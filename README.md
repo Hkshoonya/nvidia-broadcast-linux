@@ -675,6 +675,13 @@ full background effects, start the main NVbroadcast app first, then select the
 
 ## Troubleshooting
 
+To give other applications more CPU time while running CPU video effects, start
+Broadcast with an explicit ONNX thread limit, for example
+`NVBROADCAST_CPU_THREADS=4 nvbroadcast` (or
+`NVBROADCAST_CPU_THREADS=4 snap run nvbroadcast` for the Snap). Compare the
+preview FPS with your usual settings. ONNX Runtime chooses the default pool
+when the variable is unset.
+
 <details>
 <summary><strong>OBS shows v4l2loopback-000, an old camera name, or a blank feed</strong></summary>
 
