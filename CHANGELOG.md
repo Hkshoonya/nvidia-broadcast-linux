@@ -14,9 +14,11 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
   Each delayed frame keeps its own capture timestamp and capture generation
   for the virtual camera and recordings, frames from a replaced capture are
   dropped, and no frame older than its 500 ms age limit is delivered or
-  waited for. If a stalled stage job outlives the bounded drain at Start,
-  Stop or the switch to the async alpha worker, the matte reset and the
-  handoff wait for it, and no other inference runs alongside it.
+  waited for. An incomplete delayed frame is rejected before its timestamp
+  is used. If a stalled stage job outlives the bounded drain at Start, Stop
+  or the switch to the async alpha worker, the matte reset and the async
+  worker wait for it, and every frame path skips inference meanwhile without
+  blocking the capture thread.
   Several full-frame matte steps also avoid redundant temporaries with
   bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
   the serial path.

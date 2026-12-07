@@ -53,14 +53,20 @@ class PipelinedFrameDispatchTests(unittest.TestCase):
         for frame, prepared in self.rendered:
             self.assertEqual(prepared, f"alpha({frame.decode()})+refined")
 
-    def test_serial_policy_drains_and_renders_inline(self):
+    def test_serial_policy_retires_the_stage_and_renders_inline(self):
         app = self._app()
         app._process_effect_frame(b"f0", 4, 2, _src(0))
         app._process_effect_frame(b"f1", 4, 2, _src(1))
         app._inline_inference = False
-        result = app._process_effect_frame(b"f2", 4, 2, _src(2))
-        self.assertEqual((result.output, result.source.pts), (b"out:f2", 2))
-        self.assertEqual(self.rendered[-1], (b"f2", None))
+        # Retiring never blocks; a slot is skipped while queued jobs finish.
+        for index in range(2, 200):
+            result = app._process_effect_frame(f"f{index}".encode(), 4, 2, _src(index))
+            if result.output is not None:
+                break
+            self.assertEqual(result, (None, None))
+            time.sleep(0.005)
+        self.assertEqual(result.output, b"out:" + f"f{result.source.pts}".encode())
+        self.assertEqual(self.rendered[-1], (result.output[4:], None))
         self.assertFalse(app._inference_stage.active)
 
     def test_disabled_effects_never_pipeline(self):
@@ -103,6 +109,7 @@ class StalledDrainHandoffTests(unittest.TestCase):
         self.release = threading.Event()
         self.addCleanup(self.release.set)
         self.events = []
+        self.main_loop = []
 
         def infer(frame, width, height):
             if frame == b"stall":
@@ -124,6 +131,10 @@ class StalledDrainHandoffTests(unittest.TestCase):
             self.events.append(("serial", frame)), b"out:" + frame)[-1]
         app._inference_stage.advance(b"stall", 4, 2)
         self.app = app
+
+    def _run_main_loop(self):
+        while self.main_loop:
+            self.main_loop.pop(0)()
 
     def _wait_idle(self):
         deadline = time.monotonic() + 2
@@ -157,12 +168,54 @@ class StalledDrainHandoffTests(unittest.TestCase):
         self.app._compute_inline_inference = lambda: False
         enable = self.app._video_pipeline.set_alpha_worker_enabled
         with mock.patch.object(app_module.GLib, "idle_add",
-                               side_effect=lambda fn, *a: fn(*a)):
+                               side_effect=lambda fn, *a: self.main_loop.append(fn)):
             self.app._refresh_inference_policy()
             enable.assert_called_once_with(False)
             self.release.set()
             self._wait_idle()
+            self._run_main_loop()
         self.assertEqual(enable.call_args_list[-1], mock.call(True))
+
+    def test_serial_capture_callback_never_waits_for_the_stalled_job(self):
+        self.app._inference_stage.DRAIN_TIMEOUT_S = 2.0
+        self.app._inline_inference = False
+        started = time.monotonic()
+        for index in range(3):
+            self.assertEqual(
+                self.app._process_effect_frame(b"f", 4, 2, _src(index)), (None, None))
+        self.assertLess(time.monotonic() - started, 0.1)
+
+    def test_new_capture_owner_never_waits_for_the_stalled_job(self):
+        self.app._inference_stage.DRAIN_TIMEOUT_S = 2.0
+        self.app._video_pipeline = mock.Mock()
+        started = time.monotonic()
+        self.assertEqual(
+            self.app._process_effect_frame(b"f", 4, 2, _src(0, 2)), (None, None))
+        self.assertLess(time.monotonic() - started, 0.1)
+        self.assertNotIn(("infer", b"f"), self.events)
+
+    def test_every_enable_goes_through_the_handoff_guard(self):
+        # Profile changes call the policy again after the handoff guard.
+        self.app._compute_inline_inference = lambda: False
+        enable = self.app._video_pipeline.set_alpha_worker_enabled
+        with mock.patch.object(app_module.GLib, "idle_add",
+                               side_effect=lambda fn, *a: self.main_loop.append(fn)):
+            self.app._refresh_inference_policy()
+            self.app._apply_alpha_worker_policy()
+            self.app._apply_alpha_worker_policy()
+            self.assertNotIn(mock.call(True), enable.call_args_list)
+            self.release.set()
+            self._wait_idle()
+            self._run_main_loop()
+        self.assertEqual(enable.call_args_list[-1], mock.call(True))
+        self.assertEqual(enable.call_args_list.count(mock.call(True)), 1)
+
+    def test_app_never_enables_the_worker_outside_the_policy(self):
+        import inspect
+        source = inspect.getsource(NVBroadcastApp)
+        policy = inspect.getsource(NVBroadcastApp._apply_alpha_worker_policy)
+        self.assertEqual(source.count("set_alpha_worker_enabled("),
+                         policy.count("set_alpha_worker_enabled("))
 
     def test_idle_handoff_enables_the_async_worker_immediately(self):
         self.release.set()

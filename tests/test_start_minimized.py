@@ -232,6 +232,8 @@ class HiddenStartupPipelineTests(unittest.TestCase):
                     _process_effect_frame=mock.Mock(),
                     _reset_inference_stage=mock.Mock(),
                     _reset_frame_state=mock.Mock(),
+                    _inference_stage_idle=mock.Mock(return_value=True),
+                    _apply_alpha_worker_policy=mock.Mock(),
                     _update_alpha=mock.Mock(),
                     _on_recording_error=mock.Mock(),
                     _on_capture_error=mock.Mock(),

@@ -181,6 +181,7 @@ class NVBroadcastApp(Adw.Application):
             self._video_effects.prepare_replace_matte,
         )
         self._inference_stage_owner = None
+        self._alpha_handoff_pending = False
         self._autoframe = AutoFrame(gpu_index=self.config.compute_gpu)
         self._beautifier = FaceBeautifier(
             compositing=self.config.compositing,
@@ -1205,7 +1206,7 @@ class NVBroadcastApp(Adw.Application):
         if self._video_pipeline:
             effects_fps = max(5, int(profile.get("effects_ratio", 1.0) * c.video.fps))
             self._video_pipeline.set_effects_fps(effects_fps)
-            self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
+            self._apply_alpha_worker_policy()
 
         if self._vcam_available:
             self._window.set_status(
@@ -1441,7 +1442,8 @@ class NVBroadcastApp(Adw.Application):
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
-        self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
+        self._video_pipeline.set_inference_gate(self._inference_stage_idle)
+        self._apply_alpha_worker_policy()
         self._sync_gpu_frame_path(output_format)
         startup_trace.mark("gpu frame path ready")
         self._video_pipeline.set_preview_callback(
@@ -1644,8 +1646,14 @@ class NVBroadcastApp(Adw.Application):
         return stage.idle
 
     def _inference_stage_idle(self) -> bool:
+        """Nonblocking: no pipelined stage job or deferred reset is running."""
         stage = getattr(self, "_inference_stage", None)
         return stage is None or stage.idle
+
+    def _retire_inference_stage(self) -> bool:
+        """Nonblocking for frame paths: discard queued frames, report idle."""
+        stage = getattr(self, "_inference_stage", None)
+        return stage is None or stage.retire()
 
     def _process_effect_frame(self, frame_data: bytes, width: int, height: int,
                               source=None) -> DelayedEffectOutput:
@@ -1664,7 +1672,7 @@ class NVBroadcastApp(Adw.Application):
         slot rather than a repeated or unprocessed frame.
         """
         if not self._pipelined_inference_enabled():
-            if not self._reset_inference_stage():
+            if not self._retire_inference_stage():
                 # A stalled stage job still owns the matte state.
                 return DelayedEffectOutput(None, None)
             return DelayedEffectOutput(
@@ -1673,7 +1681,8 @@ class NVBroadcastApp(Adw.Application):
         # A queued frame from a stopped/rebuilt capture must not lead this one.
         owner = self._video_pipeline
         if owner is not self._inference_stage_owner:
-            self._reset_inference_stage()
+            # Nonblocking: advance() skips until the discarded jobs finish.
+            self._retire_inference_stage()
             self._inference_stage_owner = owner
 
         stats = self._inference_stage.stats
@@ -1877,28 +1886,36 @@ class NVBroadcastApp(Adw.Application):
     def _refresh_inference_policy(self) -> None:
         inline = self._compute_inline_inference()
         self._inline_inference = inline
-        if inline:
-            self._apply_alpha_worker_policy()
+        if not inline:
+            # The async alpha worker takes over inference; never let it run
+            # alongside frames still in flight on the pipelined stages.
+            self._reset_inference_stage()
+        self._apply_alpha_worker_policy()
+
+    def _apply_alpha_worker_policy(self) -> None:
+        """The only place that enables the async alpha worker.
+
+        It runs only when inference is not inline and no pipelined stage job
+        is running. While a stalled job is still busy the worker stays off,
+        and the policy is applied again on the main loop once it finishes.
+        """
+        pipeline = self._video_pipeline
+        if self._inline_inference or self._inference_stage_idle():
+            if pipeline:
+                pipeline.set_alpha_worker_enabled(not self._inline_inference)
             return
-        # The async alpha worker takes over inference; never let it run
-        # alongside frames still in flight on the pipelined stages. If a
-        # stalled job outlives the drain, the handoff waits for it.
-        if self._reset_inference_stage():
-            self._apply_alpha_worker_policy()
+        if pipeline:
+            pipeline.set_alpha_worker_enabled(False)
+        if getattr(self, "_alpha_handoff_pending", False):
             return
-        if self._video_pipeline:
-            self._video_pipeline.set_alpha_worker_enabled(False)
+        self._alpha_handoff_pending = True
         print("[NV Broadcast] inference stage still busy; "
               "async alpha worker starts when it finishes", flush=True)
         self._inference_stage.run_when_idle(
-            lambda: GLib.idle_add(self._apply_alpha_worker_policy_once))
+            lambda: GLib.idle_add(self._finish_alpha_handoff))
 
-    def _apply_alpha_worker_policy(self) -> None:
-        """Match the alpha worker to the current inference policy."""
-        if self._video_pipeline:
-            self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
-
-    def _apply_alpha_worker_policy_once(self) -> bool:
+    def _finish_alpha_handoff(self) -> bool:
+        self._alpha_handoff_pending = False
         self._apply_alpha_worker_policy()
         return False
 
@@ -2000,7 +2017,7 @@ class NVBroadcastApp(Adw.Application):
         self._refresh_inference_policy()
         if self._video_pipeline:
             self._video_pipeline.set_effects_fps(effects_fps)
-            self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
+            self._apply_alpha_worker_policy()
         self._sync_gpu_frame_path()
 
         save_config(self.config)

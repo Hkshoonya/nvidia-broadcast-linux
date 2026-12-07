@@ -262,24 +262,42 @@ class PipelinedInferenceStage:
             self._abandoned = [f for f in self._abandoned if not f.done()]
             return not self._abandoned
 
+    def retire(self) -> bool:
+        """Discard queued frames without waiting; return whether idle.
+
+        For the capture thread: unfinished jobs stay tracked, so a later
+        ``advance`` or ``retire`` notices when they finish.
+        """
+        with self._lock:
+            self._abandon_locked()
+            return not self._busy_locked()
+
     def run_when_idle(self, callback: Callable[[], None]) -> bool:
         """Run ``callback`` once no stage job is running.
 
-        Discards queued frames first. Runs ``callback`` now and returns True
-        when every job has finished. Otherwise returns False and runs it on
-        the worker thread that finishes the last discarded job; until it has
-        returned, ``advance`` queues nothing and ``idle`` stays False.
+        Discards queued frames first. Admission stays closed from the start
+        of ``callback`` until it returns: ``advance`` queues nothing and
+        ``idle`` stays False. Runs ``callback`` now and returns True when
+        every job has finished. Otherwise returns False and runs it on the
+        worker thread that finishes the last discarded job.
         """
         with self._lock:
             self._abandon_locked()
             if not self._busy_locked():
                 run_now = True
+                self._running_deferred = True
             else:
                 run_now = False
                 self._deferred.append(callback)
                 futures = list(self._abandoned)
         if run_now:
-            callback()
+            try:
+                callback()
+            finally:
+                with self._lock:
+                    self._running_deferred = False
+            # Callbacks deferred by other threads meanwhile.
+            self._run_deferred()
             return True
         for future in futures:
             future.add_done_callback(self._run_deferred)

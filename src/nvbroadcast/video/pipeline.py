@@ -117,6 +117,9 @@ class VideoPipeline:
         self._effects_fps: int = 30  # Can be reduced by performance profile
         self._effect_callback = None
         self._effect_callback_delayed = False
+        # Nonblocking check whether inference may run on the capture thread
+        # (False while a retired pipelined stage job is still running).
+        self._inference_gate = None
         self._alpha_callback = None
         self._preview_callback = None
         self._capture_error_callback = None
@@ -429,12 +432,25 @@ class VideoPipeline:
         self._effect_callback = callback
         self._effect_callback_delayed = delayed
 
+    def set_inference_gate(self, gate):
+        """Register ``gate() -> bool``, checked per frame without blocking.
+
+        While it returns False the direct GPU path emits nothing for the
+        slot instead of running inference beside a retired stage job.
+        """
+        self._inference_gate = gate
+
+    def _inference_allowed(self) -> bool:
+        gate = self._inference_gate
+        return gate is None or bool(gate())
+
     def _run_effect_callback(self, frame_data, width, height, source):
         """Return ``(output, source)`` for this slot, or ``(None, None)``.
 
-        Delayed results from a replaced capture generation are dropped, so
-        old pixels never reach the virtual camera or a recording under a
-        newer capture's identity.
+        A delayed result is rejected as a whole, before its source is
+        adopted, when it comes from a replaced capture generation or is not
+        a complete BGRA frame. Otherwise the caller would fall back to the
+        current raw pixels under the earlier frame's timestamp.
         """
         callback = self._effect_callback
         if not self._effect_callback_delayed:
@@ -443,6 +459,12 @@ class VideoPipeline:
         if result is None or result.output is None or result.source is None:
             return None, None
         if result.source.capture_generation != self._capture_generation:
+            return None, None
+        try:
+            size = len(result.output)
+        except TypeError:
+            return None, None
+        if size != width * height * 4:
             return None, None
         return result.output, result.source
 
@@ -1188,6 +1210,11 @@ class VideoPipeline:
                 inference_due = self._inference_due()
 
                 if gpu_pure:
+                    if not self._inference_allowed():
+                        # A retired pipelined stage job still owns the
+                        # matte state; emit nothing for this slot.
+                        self._gpu_path_errors = 0
+                        return Gst.FlowReturn.OK
                     proc.composite(mirror=mirror, inline_inference=inline)
                     if (not inline and self._alpha_worker_enabled
                             and self._alpha_callback and inference_due):

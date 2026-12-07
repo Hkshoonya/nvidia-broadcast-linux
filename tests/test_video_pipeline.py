@@ -1809,3 +1809,57 @@ class DelayedEffectCallbackGpuMixedTests(unittest.TestCase):
         processor.set_output_bgra.assert_called_once_with(b"\x05" * 32)
         buffer = pipeline._vcam_appsrc.emit.call_args.args[1]
         self.assertEqual(buffer.pts, 400)
+
+
+class DelayedEffectValidationTests(unittest.TestCase):
+    """An invalid delayed result never lends its timestamp to raw pixels."""
+
+    def test_cpu_path_rejects_an_incomplete_delayed_frame(self):
+        from dataclasses import replace
+        from nvbroadcast.video.pipeline import DelayedEffectOutput
+        for bad in (b"\x05" * 3, "not a frame", 42):
+            with self.subTest(output=bad):
+                pipeline = DelayedEffectCallbackTests._pipeline(
+                    self, lambda frame, _w, _h, source, bad=bad:
+                        DelayedEffectOutput(bad, replace(source, pts=400)))
+                pipeline._on_effects_sample(
+                    DelayedEffectCallbackTests._sample(2000, 2), 5)
+                pipeline._vcam_appsrc.emit.assert_not_called()
+                self.assertIsNone(pipeline._latest_frame)
+
+    def test_gpu_mixed_path_rejects_an_incomplete_delayed_frame(self):
+        from dataclasses import replace
+        pipeline, processor = DelayedEffectCallbackGpuMixedTests._run(
+            self, lambda result, source: result(b"\x05" * 7, replace(source, pts=400)))
+        pipeline._vcam_appsrc.emit.assert_not_called()
+        processor.set_output_bgra.assert_not_called()
+        processor.download_yuy2.assert_not_called()
+
+
+class DirectGpuInferenceGateTests(unittest.TestCase):
+    def _run(self, gate_open):
+        processor = mock.Mock()
+        processor.configure.return_value = True
+        processor.download_bgra.return_value = mock.Mock(tobytes=lambda: b"\x01" * 32)
+        processor.download_yuy2.return_value = mock.Mock(tobytes=lambda: b"\x02" * 16)
+        pipeline = GpuPathFailureBridgingTests._make_pipeline(self, processor)
+        pipeline._frame_plan = lambda: (True, False, True)  # direct GPU path
+        gate = mock.Mock(return_value=gate_open)
+        pipeline.set_inference_gate(gate)
+        appsink = GpuPathFailureBridgingTests._make_appsink()
+        buf = appsink.emit.return_value.get_buffer.return_value
+        buf.map.return_value = (True, mock.Mock(data=b"\x00" * 12))
+        pipeline._on_effects_sample_gpu(appsink, pipeline._capture_generation)
+        return pipeline, processor, gate
+
+    def test_closed_gate_skips_inference_without_blocking(self):
+        pipeline, processor, gate = self._run(False)
+        gate.assert_called_once_with()
+        processor.composite.assert_not_called()
+        pipeline._vcam_appsrc.emit.assert_not_called()
+        self.assertEqual(pipeline._gpu_path_errors, 0)
+
+    def test_open_gate_composites(self):
+        pipeline, processor, _gate = self._run(True)
+        processor.composite.assert_called_once()
+        pipeline._vcam_appsrc.emit.assert_called_once()

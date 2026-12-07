@@ -219,6 +219,42 @@ class DeferredResetTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertTrue(self.stage.idle)
 
+    def test_immediate_callback_keeps_admission_closed(self):
+        self.release.set()
+        self.assertTrue(self.stage.drain(timeout=2))
+        inside, finish = threading.Event(), threading.Event()
+        results = []
+
+        def reset():
+            inside.set()
+            finish.wait(5)
+            self.order.append("reset")
+
+        runner = threading.Thread(target=lambda: results.append(
+            self.stage.run_when_idle(reset)))
+        runner.start()
+        self.assertTrue(inside.wait(2))
+        # The reset runs on another thread right now; nothing may start.
+        self.assertFalse(self.stage.idle)
+        self.assertIsNone(self.stage.advance("f1", 4, 2))
+        self.assertIsNone(self.stage.advance("f2", 4, 2))
+        self.assertNotIn("f1", self.order)
+        finish.set()
+        runner.join(2)
+        self.assertEqual(results, [True])
+        self.assertEqual(self.order, ["stall", "reset"])
+        self.assertTrue(self.stage.idle)
+
+    def test_retire_never_blocks_on_a_stalled_job(self):
+        started = time.monotonic()
+        self.assertFalse(self.stage.retire())
+        self.assertLess(time.monotonic() - started, 0.05)
+        self.release.set()
+        deadline = time.monotonic() + 2
+        while not self.stage.retire() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.stage.idle)
+
     def test_idle_stage_runs_the_callback_immediately(self):
         self.release.set()
         self.assertTrue(self.stage.drain(timeout=2))
