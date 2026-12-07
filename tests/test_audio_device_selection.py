@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from nvbroadcast.app import NVBroadcastApp
+from nvbroadcast.audio.pipeline import AudioPipeline
 from nvbroadcast.core.config import AppConfig
 from nvbroadcast.ui.window import NVBroadcastWindow
 
@@ -92,6 +93,43 @@ class MicrophoneSelectionTests(unittest.TestCase):
 
         app._rebuild_audio_pipeline.assert_called_once_with(restart=True)
         save_config.assert_called_once_with(app.config)
+
+    def test_reselecting_unresolved_pulse_input_resumes_only_requested_audio(self):
+        for state in ("waiting for selection", "stopped", "disabled"):
+            with self.subTest(state=state), \
+                 mock.patch("nvbroadcast.app.save_config"), \
+                 mock.patch("nvbroadcast.app.has_virtual_mic_backend", return_value=True) as backend, \
+                 mock.patch("nvbroadcast.audio.virtual_mic.virtual_mic_backend", return_value="pulse"), \
+                 mock.patch.multiple(
+                     "nvbroadcast.audio.pipeline",
+                     has_virtual_mic_backend=mock.Mock(return_value=True),
+                     virtual_mic_backend=mock.Mock(return_value="pulse"),
+                     resolve_pulse_source_name=mock.Mock(return_value=""),
+                     create_virtual_mic=mock.Mock(return_value=True),
+                     destroy_virtual_mic=mock.DEFAULT,
+                 ), \
+                 mock.patch.object(AudioPipeline, "_start_helper_process", return_value=True) as start:
+                app = NVBroadcastApp.__new__(NVBroadcastApp)
+                app.config = AppConfig()
+                app.config.audio.mic_device = "55"
+                app._audio_pipeline = None
+                app._refresh_audio_pipeline()
+
+                pipeline = app._audio_pipeline
+                self.assertFalse(pipeline._running)
+                start.assert_not_called()
+                if state == "stopped":
+                    pipeline.stop()
+                elif state == "disabled":
+                    backend.return_value = False
+
+                app.set_microphone("alsa_input.desk")
+
+                should_start = state == "waiting for selection"
+                self.assertEqual(app.config.audio.mic_device, "alsa_input.desk")
+                self.assertEqual(pipeline._helper_state()["mic_device"], "alsa_input.desk")
+                self.assertEqual(pipeline._running, should_start)
+                self.assertEqual(start.call_count, int(should_start))
 
 
 if __name__ == "__main__":

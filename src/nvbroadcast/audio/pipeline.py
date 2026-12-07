@@ -73,6 +73,7 @@ class AudioPipeline:
         self._channels = 1
         self._running = False
         self._mic_device = ""
+        self.microphone_reselection_required = False
         self._legacy_pulse_source_names: dict[str, str] = {}
         self._level_monitor = None
         self._voice_fx = None
@@ -933,7 +934,8 @@ class AudioPipeline:
             print(f"[NV Broadcast] Mic power save toggle failed: {e}", flush=True)
 
     def start(self):
-        if self.uses_pulse_transport and self._mic_device.isdigit():
+        self.microphone_reselection_required = self.uses_pulse_transport and self._mic_device.isdigit()
+        if self.microphone_reselection_required:
             print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", flush=True)
             return
         if self.uses_helper_process:
@@ -987,6 +989,7 @@ class AudioPipeline:
             self._start_idle_monitor()
 
     def stop(self):
+        self.microphone_reselection_required = False
         self._stop_idle_monitor()
         capture_pipeline = self._capture_pipeline
         output_pipeline = self._output_pipeline
