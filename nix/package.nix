@@ -159,7 +159,7 @@ let
       patches = [ ];
       postPatch = "";
     });
-    filelock = previous.filelock.overridePythonAttrs (old: {
+    filelock = previous.filelock.overridePythonAttrs (_old: {
       inherit (securityInputs.filelock) version;
       pyproject = null;
       format = "wheel";
@@ -167,9 +167,9 @@ let
       build-system = [ ];
       preCheck = wheelPreCheck "filelock" (pinnedTestSource securityInputs.filelock);
       postCheck = "cd ..";
-      # Upstream moved its virtualenv check into this file. Keep the existing
-      # circular-dependency exclusion for the check that imports virtualenv.
-      disabledTestPaths = old.disabledTestPaths ++ [ "tests/test_installed_package.py" ];
+      # The old paths no longer exist in 4.3.3. Only exclude the relocated
+      # check that requires virtualenv and would cycle back to filelock.
+      disabledTestPaths = [ "tests/test_installed_package.py" ];
     });
     charset-normalizer = previous.charset-normalizer.overridePythonAttrs (old: {
       inherit (securityInputs.charset-normalizer) version;
