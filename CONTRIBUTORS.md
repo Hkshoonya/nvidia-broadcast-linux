@@ -189,13 +189,16 @@ Snap module detection, CUDA loading, DeepFilterNet timing, and opt-in CPU tuning
 
 ### MrElmida ([@MrElmida](https://github.com/MrElmida))
 
-**Areas:** Source installation.
+**Areas:** Source installation; CUDA runtime.
 
-Keep distro TensorFlow out of source-install runtimes.
+Source runtime isolation and cuDNN sub-library compatibility.
 
 - Diagnosed a source-install verification failure involving distro TensorFlow
   and OpenSSL, then isolated the runtime from inherited TensorFlow and Keras
   packages ([#221](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/221)).
+- Reproduced CUDA inference falling back to CPU when the system and wheel
+  supplied different cuDNN libraries, then kept the versioned sub-library loads
+  within the selected wheel ([#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222)).
 
 ## Other Community Contributions
 
