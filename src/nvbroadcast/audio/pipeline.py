@@ -25,7 +25,7 @@ from gi.repository import Gst
 import numpy as np
 
 from nvbroadcast.audio.effects import AudioEffects
-from nvbroadcast.audio.devices import resolve_coreaudio_device
+from nvbroadcast.audio.devices import resolve_coreaudio_device, resolve_pulse_source_name
 from nvbroadcast.audio.virtual_mic import (
     VIRTUAL_MIC_SOURCE_NAME,
     create_virtual_mic,
@@ -35,6 +35,8 @@ from nvbroadcast.audio.virtual_mic import (
     virtual_mic_sink_name,
 )
 from nvbroadcast.core.platform import IS_LINUX, IS_MACOS
+
+_MAX_CAPTURE_BLOCK_MS = 40
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,7 @@ class AudioPipeline:
         self,
         manage_virtual_mic: bool = True,
         use_helper_process: bool | None = None,
+        poll_pulse_bus: bool = False,
     ):
         Gst.init([])
         self._pipeline: Gst.Pipeline | None = None
@@ -70,12 +73,15 @@ class AudioPipeline:
         self._channels = 1
         self._running = False
         self._mic_device = ""
+        self.microphone_reselection_required = False
+        self._legacy_pulse_source_names: dict[str, str] = {}
         self._level_monitor = None
         self._voice_fx = None
         self._transcriber_feed = None
         self._uses_loopback_virtual_mic = False
         self._virtual_mic_backend = ""
         self._manage_virtual_mic = manage_virtual_mic
+        self._poll_pulse_bus = poll_pulse_bus
         if use_helper_process is None:
             disable_helper = os.getenv("NVBROADCAST_AUDIO_DISABLE_HELPER", "").strip().lower() in {
                 "1",
@@ -89,9 +95,9 @@ class AudioPipeline:
         self._stereo_scratch: np.ndarray | None = None
         self._output_buffer_queue: queue.Queue[_OutputChunk | None] = queue.Queue(maxsize=64)
         self._output_queue_lock = threading.Lock()
-        # Match the nonloopback appsrc's 200 ms queue budget. Upstream DSP
-        # and downstream playback latency are outside this FIFO's budget.
-        self._output_queue_max_age_ns = 200_000_000
+        # Loopback playback already buffers in a pipe and the sound server.
+        # Allow brief scheduling jitter without retaining a second long FIFO.
+        self._output_queue_max_age_ns = 60_000_000
         self._output_worker: threading.Thread | None = None
         self._stop_output_worker = threading.Event()
         # Keep mic capture active by default. Some Pulse/PipeWire clients lock
@@ -137,6 +143,10 @@ class AudioPipeline:
     def uses_helper_process(self) -> bool:
         return self._use_helper_process and self._uses_loopback_virtual_mic
 
+    @property
+    def uses_pulse_transport(self) -> bool:
+        return self._virtual_mic_backend == "pulse"
+
     def configure(self, mic_device: str = "", sample_rate: int = 48000):
         self._mic_device = mic_device
         self._sample_rate = sample_rate
@@ -145,6 +155,13 @@ class AudioPipeline:
         """Build the audio capture pipeline and output transport."""
         self._uses_loopback_virtual_mic = IS_LINUX and has_virtual_mic_backend()
         self._virtual_mic_backend = virtual_mic_backend() if self._uses_loopback_virtual_mic else ""
+        if self.uses_pulse_transport and self._manage_virtual_mic and self._mic_device.isdigit():
+            # Cache the first lookup while configuring the parent pipeline.
+            # Never translate a recycled source index during a later rebuild.
+            numeric_id = self._mic_device
+            if numeric_id not in self._legacy_pulse_source_names:
+                self._legacy_pulse_source_names[numeric_id] = resolve_pulse_source_name(numeric_id)
+            self._mic_device = self._legacy_pulse_source_names[numeric_id] or numeric_id
         self.stop()
 
         if self.uses_helper_process:
@@ -167,7 +184,7 @@ class AudioPipeline:
         # (the denoiser still runs its fixed 10ms hops internally). 20ms
         # stays inside the pacat --latency-msec 40 output budget.
         try:
-            block_ms = max(5, min(40, int(
+            block_ms = max(5, min(_MAX_CAPTURE_BLOCK_MS, int(
                 os.getenv("NVBROADCAST_AUDIO_BLOCK_MS", "20"))))
         except ValueError:
             block_ms = 20
@@ -225,9 +242,10 @@ class AudioPipeline:
         resample_in.link(in_caps)
         in_caps.link(appsink)
 
-        bus = pipeline.get_bus()
-        bus.add_signal_watch()
-        bus.connect("message::error", self._on_error)
+        if not (self._poll_pulse_bus and self.uses_pulse_transport):
+            bus = pipeline.get_bus()
+            bus.add_signal_watch()
+            bus.connect("message::error", self._on_error)
         return pipeline
 
     def _build_output_pipeline(self) -> Gst.Pipeline:
@@ -353,10 +371,13 @@ class AudioPipeline:
 
     def _push_buffer_direct(self, processed: np.ndarray):
         """Push one processed chunk to the active output backend."""
-        if self._output_process is not None:
-            if self._output_process.poll() is not None:
-                return f"process-exited={self._output_process.returncode}"
-            if self._output_process.stdin is None:
+        process = self._output_process
+        if process is not None:
+            returncode = process.poll()
+            if returncode is not None:
+                return f"process-exited={returncode}"
+            stdin = process.stdin
+            if stdin is None:
                 return "no-process-stdin"
             mono = processed.astype(np.float32, copy=False)
             n = len(mono)
@@ -366,11 +387,24 @@ class AudioPipeline:
                 self._stereo_scratch = stereo
             stereo[0:2 * n:2] = mono
             stereo[1:2 * n:2] = mono
-            payload = memoryview(stereo)[:2 * n]
+            payload = memoryview(stereo)[:2 * n].cast("B")
+            remaining = payload
             try:
-                self._output_process.stdin.write(payload)
+                while remaining:
+                    written = stdin.write(remaining)
+                    if not written:
+                        raise BrokenPipeError("playback pipe made no progress")
+                    remaining = remaining[written:]
                 return f"wrote={payload.nbytes}"
-            except (BrokenPipeError, OSError) as exc:
+            except (OSError, ValueError) as exc:
+                if remaining.nbytes % (2 * mono.itemsize):
+                    # Retire a pipe containing an unfinished stereo frame
+                    # before a following block can write to it.
+                    process.stdin = None
+                    try:
+                        stdin.close()
+                    except OSError:
+                        pass
                 return f"write-failed={exc.__class__.__name__}"
 
         if self._appsrc is None:
@@ -434,8 +468,10 @@ class AudioPipeline:
         self._output_worker.start()
 
     def _stop_output_worker_sync(self):
+        """Stop playback and retire its writer before allowing a restart."""
         self._stop_output_worker.set()
-        if self._output_worker is not None:
+        worker = self._output_worker
+        if worker is not None:
             with self._output_queue_lock:
                 try:
                     self._output_buffer_queue.put_nowait(None)
@@ -445,8 +481,13 @@ class AudioPipeline:
                     except queue.Empty:
                         pass
                     self._output_buffer_queue.put_nowait(None)
-            self._output_worker.join(timeout=2.0)
-            self._output_worker = None
+        # A writer can be blocked in a full pipe. Terminating the reader
+        # releases that write so the worker can observe the stop signal.
+        self._stop_output_process()
+        if worker is not None:
+            worker.join(timeout=2.0)
+            if not worker.is_alive():
+                self._output_worker = None
         self._clear_output_queue()
 
     def _clear_output_queue(self):
@@ -484,6 +525,11 @@ class AudioPipeline:
                 )
 
     def _start_output_process(self) -> bool:
+        # A worker that outlived the stop timeout must finish with its stop
+        # event set before another start can create a replacement transport.
+        if (self._stop_output_worker.is_set()
+                and self._output_worker is not None and self._output_worker.is_alive()):
+            return False
         if self._output_process is not None and self._output_process.poll() is None:
             return True
 
@@ -545,11 +591,51 @@ class AudioPipeline:
             self._output_process = None
             return False
 
+        if IS_LINUX and self._output_process.stdin is not None:
+            # Linux may give the playback pipe tens of kilobytes of buffering.
+            # One maximum-sized capture block is sufficient for this handoff.
+            import fcntl
+
+            fd = self._output_process.stdin.fileno()
+            max_frames = (self._sample_rate * _MAX_CAPTURE_BLOCK_MS + 999) // 1000
+            max_bytes = max_frames * 2 * np.dtype(np.float32).itemsize
+            try:
+                if fcntl.fcntl(fd, fcntl.F_GETPIPE_SZ) > max_bytes:
+                    fcntl.fcntl(fd, fcntl.F_SETPIPE_SZ, max_bytes)
+            except (AttributeError, OSError):
+                pass  # Older kernels and confined packages may deny resizing.
+
         time.sleep(0.1)
         if self._output_process.poll() is not None:
             self._output_process = None
             return False
         return True
+
+    def pulse_transport_failed(self) -> bool:
+        """Check the running helper without waiting on the audio server."""
+        if not self.uses_pulse_transport:
+            return False
+        process = self._output_process
+        if process is None or process.poll() is not None or process.stdin is None:
+            return True
+        capture = self._capture_pipeline
+        if capture is None:
+            return True
+        # The helper has no GLib main loop to dispatch the bus signal watch.
+        bus = capture.get_bus()
+        return bus is not None and bus.pop_filtered(Gst.MessageType.ERROR) is not None
+
+    def pulse_transport_ready(self) -> bool:
+        """Require a playing graph connected to the requested capture source."""
+        capture = self._capture_pipeline
+        if capture is None:
+            return False
+        result, current, _ = capture.get_state(0)
+        if result == Gst.StateChangeReturn.FAILURE or current != Gst.State.PLAYING:
+            return False
+        source = capture.get_by_name("mic-source")
+        connected = source.get_property("current-device") if source is not None else ""
+        return bool(connected) and (not self._mic_device or connected == self._mic_device)
 
     def _iter_helper_pids(self) -> list[int]:
         try:
@@ -731,23 +817,26 @@ class AudioPipeline:
         self._helper_process = None
 
     def _stop_output_process(self):
-        if self._output_process is None:
+        process = self._output_process
+        if process is None:
             return
         try:
-            if self._output_process.stdin is not None:
-                self._output_process.stdin.close()
-        except Exception:
-            pass
-        try:
-            self._output_process.terminate()
-            self._output_process.wait(timeout=2)
+            process.terminate()
+            process.wait(timeout=2)
         except Exception:
             try:
-                self._output_process.kill()
-                self._output_process.wait(timeout=1)
+                process.kill()
+                process.wait(timeout=1)
             except Exception:
                 pass
-        self._output_process = None
+        finally:
+            stdin = process.stdin
+            try:
+                if stdin is not None:
+                    stdin.close()
+            except OSError:
+                pass
+            self._output_process = None
 
     # ─── Mic power save ─────────────────────────────────────────────────
 
@@ -845,7 +934,16 @@ class AudioPipeline:
             print(f"[NV Broadcast] Mic power save toggle failed: {e}", flush=True)
 
     def start(self):
+        self.microphone_reselection_required = self.uses_pulse_transport and self._mic_device.isdigit()
+        if self.microphone_reselection_required:
+            print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", flush=True)
+            return
         if self.uses_helper_process:
+            # The running helper owns Pulse recovery. Do not race it for
+            # module creation if the application refreshes the audio state.
+            helper = self._helper_process
+            if self.uses_pulse_transport and helper is not None and helper.poll() is None:
+                return
             if self._manage_virtual_mic and not create_virtual_mic():
                 return
             if not self._start_helper_process():
@@ -872,7 +970,9 @@ class AudioPipeline:
             self._debug_output_pushes = 0
             self._clear_output_queue()
             self._effects.initialize()
-            self._capture_pipeline.set_state(Gst.State.PLAYING)
+            if self._capture_pipeline.set_state(Gst.State.PLAYING) == Gst.StateChangeReturn.FAILURE:
+                self.stop()
+                return
             self._running = True
             self._start_idle_monitor()
             return
@@ -889,6 +989,7 @@ class AudioPipeline:
             self._start_idle_monitor()
 
     def stop(self):
+        self.microphone_reselection_required = False
         self._stop_idle_monitor()
         capture_pipeline = self._capture_pipeline
         output_pipeline = self._output_pipeline
@@ -906,7 +1007,6 @@ class AudioPipeline:
             legacy_pipeline.set_state(Gst.State.NULL)
 
         self._stop_output_worker_sync()
-        self._stop_output_process()
 
         if output_pipeline is not None:
             if self._appsrc is not None:

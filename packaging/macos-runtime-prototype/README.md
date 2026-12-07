@@ -45,6 +45,8 @@ The 2026-10-26 security refresh replaces certifi with 2026.10.19, filelock with
 4.2.1, Pillow with 13.0.0, setuptools with 84.1.0, pip with 26.2.2, and the
 refresh-only uv with 0.13.4. The interpreter and certificate tooling minimums
 follow the [Python security notice](https://discuss.python.org/t/information-for-python-users-regarding-emudhra-emsign-ca-certificate-security-incident/109576).
+The 2026-12-06 refresh updates the filelock wheel to 4.3.3. The current lock
+digest in `inputs.json` identifies this revised selection.
 Previous functional qualification used older inputs and is historical; the
 revised selections require actual macOS runtime and rebuild qualification.
 Updating wheel pins does not update an existing installed candidate or Homebrew.

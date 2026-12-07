@@ -139,6 +139,24 @@ QUALITY_PRESETS = {
 
 # ─── Model Backends ──────────────────────────────────────────────────────────
 
+def _cpu_intra_op_threads() -> int | None:
+    """Return an explicit CPU video thread limit when one is requested."""
+    try:
+        requested = int(os.environ.get("NVBROADCAST_CPU_THREADS", ""))
+    except ValueError:
+        return None
+    if requested < 1:
+        return None
+
+    cpus = os.cpu_count() or 1
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            cpus = len(os.sched_getaffinity(0)) or cpus
+        except OSError:
+            pass
+    return min(requested, cpus)
+
+
 def _create_session(model_path: str, gpu_index: int,
                     use_tensorrt: bool = False,
                     cpu_only: bool = False,
@@ -168,6 +186,9 @@ def _create_session(model_path: str, gpu_index: int,
             # Inference runs on the GPU EP; only trivial CPU nodes remain, so
             # a full-core intra-op pool is pure spin-wait waste at video rates.
             opts.intra_op_num_threads = 2
+            opts.inter_op_num_threads = 1
+        elif (cpu_threads := _cpu_intra_op_threads()) is not None:
+            opts.intra_op_num_threads = cpu_threads
             opts.inter_op_num_threads = 1
         # Live pipelines idle most of each frame budget; spinning workers
         # burn a core each while waiting for the next frame.
