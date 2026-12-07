@@ -15,7 +15,7 @@ from nvbroadcast.core import platform
 _STEMS = ("libcudnn", "libcudnn_graph", "libcudnn_ops", "libcudnn_engines_precompiled")
 
 
-class CudnnAliasDirectoryTests(unittest.TestCase):
+class _AliasFixture:
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -39,6 +39,8 @@ class CudnnAliasDirectoryTests(unittest.TestCase):
                 self.wheel, alias_root or self.cache)
         return alias_dir, cdll
 
+
+class CudnnAliasDirectoryTests(_AliasFixture, unittest.TestCase):
     def test_aliases_live_outside_the_read_only_wheel(self):
         alias_dir, cdll = self._load()
         self.assertEqual(alias_dir.parent, self.cache)
@@ -127,6 +129,89 @@ class CudnnAliasDirectoryTests(unittest.TestCase):
         (self.wheel / "libcudnn.so.9").write_bytes(b"")
         alias_dir, _ = self._load(cdll=mock.Mock(side_effect=OSError("bad ELF")))
         self.assertIsNone(alias_dir)
+
+
+class AliasCacheSymlinkTests(_AliasFixture, unittest.TestCase):
+    """A configured cache path that resolves elsewhere is checked where it lands."""
+
+    def test_symlinked_private_cache_loads_through_the_real_path(self):
+        real = self.cache.parent / "real-cache"
+        real.mkdir(mode=0o700)
+        self.cache.symlink_to(real, target_is_directory=True)
+        alias_dir, cdll = self._load()
+        self.assertEqual(alias_dir.parent, real.resolve())
+        self.assertEqual(stat.S_IMODE(alias_dir.stat().st_mode), 0o700)
+        loaded = Path(cdll.call_args.args[0])
+        self.assertEqual(loaded, alias_dir / "libcudnn.so.9")
+        self.assertEqual(Path(os.path.realpath(loaded.parent)), alias_dir)
+        self.assertFalse(any(p.is_symlink() for p in loaded.parent.parents))
+
+    def test_cache_resolving_into_a_shared_directory_is_not_used(self):
+        shared = self.cache.parent / "shared"
+        shared.mkdir()
+        shared.chmod(0o777)  # writable by others, not sticky
+        self.addCleanup(shared.chmod, 0o700)
+        self.cache.symlink_to(shared, target_is_directory=True)
+        alias_dir, cdll = self._load()
+        self.addCleanup(shutil.rmtree, alias_dir, True)
+        self.assertTrue(alias_dir.name.startswith("nvbroadcast-cudnn-"))
+        self.assertEqual(list(shared.iterdir()), [])
+        cdll.assert_called_once_with(str(alias_dir / "libcudnn.so.9"),
+                                     mode=platform.ctypes.RTLD_GLOBAL)
+
+    def test_group_writable_alias_directory_is_not_used(self):
+        key_dir, _ = self._load()
+        key_dir.chmod(0o770)
+        with mock.patch.dict(platform._CUDNN_ALIAS_DIRS, clear=True):
+            alias_dir, _ = self._load()
+        self.addCleanup(shutil.rmtree, alias_dir, True)
+        self.assertNotEqual(alias_dir, key_dir)
+        self.assertTrue(alias_dir.name.startswith("nvbroadcast-cudnn-"))
+
+    def test_directory_owned_by_another_user_is_not_private(self):
+        private = self.cache.parent / "mine"
+        private.mkdir(mode=0o700)
+        self.assertEqual(platform._private_directory(private), private.resolve())
+        with mock.patch.object(platform.os, "geteuid", return_value=os.geteuid() + 1):
+            self.assertIsNone(platform._private_directory(private))
+
+    def test_sticky_shared_parent_is_allowed(self):
+        sticky = self.cache.parent / "tmp"
+        sticky.mkdir()
+        sticky.chmod(0o1777)
+        self.addCleanup(sticky.chmod, 0o700)
+        mine = sticky / "mine"
+        mine.mkdir(mode=0o700)
+        self.assertEqual(platform._private_directory(mine), mine.resolve())
+
+
+class WheelUpgradeTests(_AliasFixture, unittest.TestCase):
+    """An in-place wheel upgrade must not keep the previous version's names."""
+
+    def test_upgrade_removes_links_for_the_previous_version(self):
+        old, _ = self._load(version=(9, 28, 1))
+        self.assertTrue((old / "libcudnn_graph.so.9.28.1").is_symlink())
+        new, cdll = self._load(version=(9, 29, 0))
+        self.assertEqual(new, old)
+        names = sorted(p.name for p in new.iterdir())
+        self.assertFalse([n for n in names if ".so.9.28" in n], names)
+        for stem in _STEMS:
+            for suffix in ("9", "9.29", "9.29.0"):
+                self.assertTrue((new / f"{stem}.so.{suffix}").is_symlink())
+        self.assertEqual(len(names), 3 * len(_STEMS))
+
+    def test_removed_sub_library_loses_its_aliases(self):
+        self._load(version=(9, 28, 1))
+        self.wheel.chmod(stat.S_IRWXU)
+        (self.wheel / "libcudnn_ops.so.9").unlink()
+        alias_dir, _ = self._load(version=(9, 28, 1))
+        self.assertFalse([p for p in alias_dir.iterdir() if "libcudnn_ops" in p.name])
+
+    def test_unknown_version_after_upgrade_keeps_only_major_names(self):
+        self._load(version=(9, 28, 1))
+        alias_dir, _ = self._load(version=None)
+        self.assertEqual(sorted(p.name for p in alias_dir.iterdir()),
+                         sorted(f"{stem}.so.9" for stem in _STEMS))
 
 
 class PreloadUsesAliasDirectoryTests(unittest.TestCase):

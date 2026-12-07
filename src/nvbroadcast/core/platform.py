@@ -8,6 +8,7 @@
 import os
 import platform
 import shutil
+import stat
 import sys
 import ctypes
 import hashlib
@@ -385,18 +386,104 @@ def _cudnn_wheel_version(lib_dir: Path) -> tuple[int, int, int] | None:
     return None
 
 
-def _write_cudnn_aliases(
-    alias_dir: Path, libs: list[Path], version: tuple[int, int, int] | None,
-) -> None:
-    alias_dir.mkdir(parents=True, exist_ok=True)
+def _trusted_ancestors(real: Path) -> bool:
+    """Whether ``real`` and its ancestors can only be changed by us or root.
+
+    Each must be owned by this user or root, and either not writable by
+    group or others, or sticky like /tmp (others cannot replace our entries).
+    """
+    uid = os.geteuid()
+    for directory in (real, *real.parents):
+        try:
+            info = os.stat(directory)
+        except OSError:
+            return False
+        if info.st_uid not in (uid, 0):
+            return False
+        if (info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                and not info.st_mode & stat.S_ISVTX):
+            return False
+    return True
+
+
+def _private_directory(path: Path) -> Path | None:
+    """Return the real path of ``path`` if no other user can change it.
+
+    The alias directory decides which files the loader maps, so it is used
+    only if the directory it resolves to, after following every symlink in
+    the configured cache path, is owned by this user and not writable by
+    group or others, and its ancestors pass ``_trusted_ancestors``. A cache
+    path that resolves into another user's or a shared directory returns None.
+    """
+    try:
+        real = path.resolve(strict=True)
+        info = os.lstat(real)
+    except (OSError, RuntimeError):
+        return None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+        return None
+    return real if _trusted_ancestors(real.parent) else None
+
+
+def _make_private_directory(path: Path) -> Path | None:
+    """Create ``path`` privately and return its verified real path.
+
+    Nothing is created unless the deepest existing part of the path resolves
+    to a trusted location, so a cache path that points into a shared
+    directory leaves no trace there. New parts are created with mode 0700.
+    """
+    existing = path
+    while not existing.exists():
+        if existing.parent == existing:
+            return None
+        existing = existing.parent
+    try:
+        real_existing = existing.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if existing != path and not _trusted_ancestors(real_existing):
+        return None
+    try:
+        current = real_existing
+        for part in path.relative_to(existing).parts:
+            current = current / part
+            current.mkdir(mode=0o700, exist_ok=True)
+    except (OSError, ValueError):
+        return None
+    return _private_directory(path)
+
+
+def _cudnn_alias_names(
+    libs: list[Path], version: tuple[int, int, int] | None,
+) -> dict[str, Path]:
     suffixes = ["9"]
     if version is not None and version[0] == 9:
         major, minor, patch = version
         suffixes += [f"{major}.{minor}.{patch}", f"{major}.{minor}"]
-    for so in libs:
-        stem = so.name[: -len(".so.9")]
-        for suffix in suffixes:
-            _ensure_symlink(alias_dir / f"{stem}.so.{suffix}", so)
+    return {
+        f"{so.name[: -len('.so.9')]}.so.{suffix}": so
+        for so in libs for suffix in suffixes
+    }
+
+
+def _write_cudnn_aliases(
+    alias_dir: Path, libs: list[Path], version: tuple[int, int, int] | None,
+) -> None:
+    """Make ``alias_dir`` hold exactly the aliases for this wheel version.
+
+    After an in-place wheel upgrade, links for the previous version would
+    otherwise remain and answer that version's lookups with the new wheel's
+    files, so cuDNN aliases that are not expected for the current version
+    are removed.
+    """
+    expected = _cudnn_alias_names(libs, version)
+    for entry in alias_dir.iterdir():
+        name = entry.name
+        if name.startswith("libcudnn") and ".so" in name and name not in expected:
+            entry.unlink(missing_ok=True)
+    for name, so in expected.items():
+        _ensure_symlink(alias_dir / name, so)
 
 
 _CUDNN_ALIAS_DIRS: dict[Path, Path] = {}
@@ -439,15 +526,22 @@ def load_cudnn_through_aliases(
         return _CUDNN_ALIAS_DIRS[lib_dir]
     version = _cudnn_wheel_version(lib_dir)
     key = hashlib.sha256(str(lib_dir).encode()).hexdigest()[:16]
-    alias_dir = (alias_root or _cudnn_alias_root()) / key
+    # Loaded through its verified real path, so $ORIGIN cannot change with a
+    # symlink in the configured cache path after the check.
+    alias_dir = _make_private_directory((alias_root or _cudnn_alias_root()) / key)
     try:
+        if alias_dir is None:
+            raise OSError("alias cache is not private")
         _write_cudnn_aliases(alias_dir, libs, version)
     except OSError:
         try:
-            # No writable cache: use a private directory for this process.
-            # It must outlive cuDNN's lazy sub-library loads, so it is left
-            # for the OS to clean with the rest of the temp directory.
-            alias_dir = Path(tempfile.mkdtemp(prefix="nvbroadcast-cudnn-"))
+            # No private writable cache: use a private directory for this
+            # process. It must outlive cuDNN's lazy sub-library loads, so it
+            # is left for the OS to clean with the rest of the temp directory.
+            alias_dir = _private_directory(
+                Path(tempfile.mkdtemp(prefix="nvbroadcast-cudnn-")))
+            if alias_dir is None:
+                return None
             _write_cudnn_aliases(alias_dir, libs, version)
         except OSError:
             return None
