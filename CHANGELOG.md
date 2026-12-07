@@ -10,9 +10,6 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
   (Arch/CachyOS `cudnn`). Previously every convolution failed and ONNX Runtime
   silently ran RVM on CPU. Read-only wheel directories are supported, and a
   runtime CPU fallback is now logged together with any second cuDNN build.
-- **Prefer performance cores on hybrid Intel CPUs** - The video stages stay
-  off efficiency cores, which paced the whole pipeline to the slowest core.
-  Set `NVBROADCAST_CPU_AFFINITY=all` to keep the default scheduling.
 - **Smoother inline background replacement** - Inline-inference modes
   (DocZeus, CUDA High Quality/Balanced, CUDA Fast replace) now overlap model
   inference, matte refinement and the replacement matte of newer frames with
