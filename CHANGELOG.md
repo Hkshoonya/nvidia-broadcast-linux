@@ -4,12 +4,6 @@
 
 Changes accepted after the v1.5.5 release freeze will be recorded here.
 
-- **Keep RVM convolutions on CUDA beside a system cuDNN** - Load the wheel cuDNN
-  through versioned aliases in a private per-user directory, so its
-  sub-library lookups no longer reach a distribution cuDNN of the same version
-  (Arch/CachyOS `cudnn`). Previously every convolution failed and ONNX Runtime
-  silently ran RVM on CPU. Read-only wheel directories are supported, and a
-  runtime CPU fallback is now logged together with any second cuDNN build.
 - **Smoother inline background replacement** - Inline-inference modes
   (DocZeus, CUDA High Quality/Balanced, CUDA Fast replace) now overlap model
   inference, matte refinement and the replacement matte of newer frames with
