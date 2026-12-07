@@ -1,6 +1,8 @@
 """App-level dispatch of pipelined inline inference without devices or models."""
 
 from types import SimpleNamespace
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -91,6 +93,83 @@ class PipelinedFrameDispatchTests(unittest.TestCase):
                    for i in range(3)]
         self.assertEqual([r.output for r in results], [None, None, b"out:new0"])
         self.assertEqual(results[2].source.capture_generation, 2)
+
+
+
+class StalledDrainHandoffTests(unittest.TestCase):
+    """After a drain times out, no reset or async inference races the job."""
+
+    def setUp(self):
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        self.events = []
+
+        def infer(frame, width, height):
+            if frame == b"stall":
+                self.release.wait(5)
+            self.events.append(("infer", frame))
+            return frame
+
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app._inline_inference = True
+        app._video_effects = SimpleNamespace(
+            enabled=True,
+            update_alpha=lambda frame, w, h: self.events.append(("async", frame)))
+        app._video_pipeline = mock.Mock()
+        app._inference_stage_owner = app._video_pipeline
+        app._inference_stage = PipelinedInferenceStage(infer, lambda value: value)
+        app._inference_stage.DRAIN_TIMEOUT_S = 0.05
+        self.addCleanup(app._inference_stage.shutdown)
+        app._process_frame = lambda frame, w, h, staged=None: (
+            self.events.append(("serial", frame)), b"out:" + frame)[-1]
+        app._inference_stage.advance(b"stall", 4, 2)
+        self.app = app
+
+    def _wait_idle(self):
+        deadline = time.monotonic() + 2
+        while not self.app._inference_stage.idle and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.app._inference_stage.idle)
+
+    def test_matte_reset_waits_for_the_stalled_job(self):
+        reset = lambda: self.events.append(("reset", None))
+        self.assertFalse(self.app._reset_inference_stage(then=reset))
+        self.assertNotIn(("reset", None), self.events)
+        self.release.set()
+        self._wait_idle()
+        self.assertEqual(self.events, [("infer", b"stall"), ("reset", None)])
+
+    def test_serial_and_async_inference_skip_while_the_job_runs(self):
+        self.app._inline_inference = False
+        result = self.app._process_effect_frame(b"f1", 4, 2, _src(1))
+        self.assertEqual(result, (None, None))
+        self.app._update_alpha(b"f1", 4, 2)
+        self.assertEqual(self.events, [])
+        self.release.set()
+        self._wait_idle()
+        self.assertEqual(self.app._process_effect_frame(b"f2", 4, 2, _src(2)).output,
+                         b"out:f2")
+        self.app._update_alpha(b"f2", 4, 2)
+        self.assertEqual(self.events, [("infer", b"stall"), ("serial", b"f2"),
+                                       ("async", b"f2")])
+
+    def test_async_worker_handoff_waits_for_the_stalled_job(self):
+        self.app._compute_inline_inference = lambda: False
+        enable = self.app._video_pipeline.set_alpha_worker_enabled
+        with mock.patch.object(app_module.GLib, "idle_add",
+                               side_effect=lambda fn, *a: fn(*a)):
+            self.app._refresh_inference_policy()
+            enable.assert_called_once_with(False)
+            self.release.set()
+            self._wait_idle()
+        self.assertEqual(enable.call_args_list[-1], mock.call(True))
+
+    def test_idle_handoff_enables_the_async_worker_immediately(self):
+        self.release.set()
+        self.app._inference_stage.drain(timeout=2)
+        self.app._compute_inline_inference = lambda: False
+        self.app._refresh_inference_policy()
+        self.app._video_pipeline.set_alpha_worker_enabled.assert_called_once_with(True)
 
 
 if __name__ == "__main__":

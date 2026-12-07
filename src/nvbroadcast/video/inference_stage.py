@@ -113,6 +113,10 @@ class PipelinedInferenceStage:
         # wait for them (by being skipped, never by blocking) so a stalled
         # worker cannot build a backlog.
         self._abandoned: list[Future] = []
+        # Callbacks waiting for every discarded job to finish (matte resets,
+        # the async-worker handoff). No frame is queued until they have run.
+        self._deferred: list[Callable[[], None]] = []
+        self._running_deferred = False
 
     @property
     def depth(self) -> int:
@@ -154,30 +158,51 @@ class PipelinedInferenceStage:
         self._abandoned.extend(pending.future for pending in self._pending)
         self._pending.clear()
 
+    def _expired(self, pending: _Pending, now: float) -> bool:
+        return now - pending.submitted > self.MAX_PENDING_AGE_S
+
+    def _drop_expired_locked(self, now: float) -> None:
+        """Discard queued frames that are past their age budget.
+
+        Frames are queued in submission order, so expired frames are always
+        at the front. A finished one is simply dropped; an unfinished one
+        means a stage is stalled, and every queued frame is discarded.
+        """
+        while self._pending and self._expired(self._pending[0], now):
+            if not self._pending[0].future.done():
+                self._abandon_locked()
+                return
+            self._pending.popleft()
+
+    def _busy_locked(self) -> bool:
+        """Whether a discarded job or a deferred callback is still pending."""
+        self._abandoned = [f for f in self._abandoned if not f.done()]
+        return bool(self._abandoned or self._deferred or self._running_deferred)
+
     def advance(self, frame, width: int, height: int,
                 source: Any = None) -> StagedFrame | None:
         """Queue ``frame`` and return the oldest frame once ``depth`` are queued.
 
         Returns None while the pipeline (re)fills: on the first frames, after
-        a size or capture-generation change, after a stale or late frame, and
-        while discarded jobs are still finishing. The returned frame carries
-        its own ``source``. The wait for it is bounded by its remaining age
-        budget. Exceptions from a stage propagate to the caller for the frame
-        that raised them, matching the serial path.
+        a size or capture-generation change, when the oldest frame is past its
+        age budget, and while discarded jobs or deferred callbacks are still
+        pending. The returned frame carries its own ``source`` and is never
+        older than MAX_PENDING_AGE_S when this returns; the wait for it is
+        bounded by that budget. Exceptions from a stage propagate to the
+        caller for the frame that raised them, matching the serial path.
         """
         with self._lock:
             newest = self._pending[-1] if self._pending else None
             if newest is not None and (
                 (newest.width, newest.height) != (width, height)
                 or _generation(newest.source) != _generation(source)
-                or time.monotonic() - newest.submitted > self.MAX_PENDING_AGE_S
             ):
                 # Never surface a frame from another size or capture.
                 # Stage executors stay ordered, so the discarded jobs still
                 # finish before any newer frame touches the matte history.
                 self._abandon_locked()
-            self._abandoned = [f for f in self._abandoned if not f.done()]
-            if self._abandoned:
+            self._drop_expired_locked(time.monotonic())
+            if self._busy_locked():
                 return None
             future = self._submit(frame, width, height)
             self._pending.append(
@@ -188,44 +213,98 @@ class PipelinedInferenceStage:
             return None
         remaining = oldest.submitted + self.MAX_PENDING_AGE_S - time.monotonic()
         try:
-            prepared = oldest.future.result(timeout=max(0.0, remaining))
+            if remaining <= 0:
+                raise FutureTimeout
+            prepared = oldest.future.result(timeout=remaining)
         except FutureTimeout:
             with self._lock:
-                self._abandoned.append(oldest.future)
-                self._abandon_locked()
+                if not oldest.future.done():
+                    self._abandoned.append(oldest.future)
+                    self._abandon_locked()
+            return None
+        if self._expired(oldest, time.monotonic()):
+            # Finished, but only after its budget ran out.
             return None
         return StagedFrame(oldest.frame, prepared, oldest.width, oldest.height,
                            oldest.source)
 
     @property
     def active(self) -> bool:
+        """Whether any frame, discarded job or deferred callback is pending."""
         with self._lock:
-            return bool(self._pending or self._abandoned)
+            return bool(self._pending) or self._busy_locked()
+
+    @property
+    def idle(self) -> bool:
+        """No stage job or deferred callback can run alongside the caller."""
+        return not self.active
 
     def drain(self, timeout: float | None = None) -> bool:
-        """Discard every in-flight frame and wait for its jobs to finish.
+        """Discard every in-flight frame and wait (bounded) for its jobs.
 
-        Used before matte state is reset (capture start/stop, switching to
-        the async worker), so no stage job runs alongside the reset. Waits at
-        most ``timeout`` seconds (DRAIN_TIMEOUT_S by default); returns False
-        if a job was still running then.
+        Waits at most ``timeout`` seconds (DRAIN_TIMEOUT_S by default) and
+        returns False if a job was still running then. Unfinished jobs stay
+        tracked: ``advance`` keeps returning None and ``run_when_idle``
+        defers its callback until they finish.
         """
         with self._lock:
             self._abandon_locked()
-            futures, self._abandoned = self._abandoned, []
+            futures = list(self._abandoned)
         deadline = time.monotonic() + (self.DRAIN_TIMEOUT_S if timeout is None else timeout)
-        unfinished = []
         for future in futures:
             try:
                 future.result(timeout=max(0.0, deadline - time.monotonic()))
             except FutureTimeout:
-                unfinished.append(future)
+                break
             except Exception:
                 pass
-        if unfinished:
+        with self._lock:
+            self._abandoned = [f for f in self._abandoned if not f.done()]
+            return not self._abandoned
+
+    def run_when_idle(self, callback: Callable[[], None]) -> bool:
+        """Run ``callback`` once no stage job is running.
+
+        Discards queued frames first. Runs ``callback`` now and returns True
+        when every job has finished. Otherwise returns False and runs it on
+        the worker thread that finishes the last discarded job; until it has
+        returned, ``advance`` queues nothing and ``idle`` stays False.
+        """
+        with self._lock:
+            self._abandon_locked()
+            if not self._busy_locked():
+                run_now = True
+            else:
+                run_now = False
+                self._deferred.append(callback)
+                futures = list(self._abandoned)
+        if run_now:
+            callback()
+            return True
+        for future in futures:
+            future.add_done_callback(self._run_deferred)
+        # The jobs may all have finished before the callbacks were attached.
+        self._run_deferred()
+        return False
+
+    def _run_deferred(self, _future: Future | None = None) -> None:
+        while True:
             with self._lock:
-                self._abandoned.extend(unfinished)
-        return not unfinished
+                self._abandoned = [f for f in self._abandoned if not f.done()]
+                if self._abandoned or self._running_deferred or not self._deferred:
+                    return
+                callbacks, self._deferred = self._deferred, []
+                self._running_deferred = True
+            try:
+                for callback in callbacks:
+                    try:
+                        callback()
+                    except Exception as exc:  # keep later callbacks running
+                        print(f"[NV Broadcast] deferred stage reset failed: {exc}",
+                              flush=True)
+            finally:
+                with self._lock:
+                    self._running_deferred = False
 
     def shutdown(self) -> None:
         self.drain()

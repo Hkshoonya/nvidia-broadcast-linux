@@ -118,6 +118,115 @@ class StalledWorkerTests(unittest.TestCase):
         self.assertTrue(self.stage.active)
 
 
+class OldestFrameAgeTests(unittest.TestCase):
+    """The age budget applies to the frame being returned, not the newest."""
+
+    def setUp(self):
+        self.clock = [100.0]
+        patcher = mock.patch.object(inference_stage.time, "monotonic",
+                                    side_effect=lambda: self.clock[0])
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _advance(self, stage, frame, at):
+        self.clock[0] = 100.0 + at
+        staged = stage.advance(frame, 4, 2, _src(frame))
+        if stage._pending:
+            stage._pending[-1].future.result(timeout=2)  # job finished
+        return staged
+
+    def test_finished_oldest_frame_past_its_budget_is_not_returned(self):
+        stage = PipelinedInferenceStage(
+            lambda frame, *_: frame, lambda value: value, lambda value: value)
+        self.addCleanup(stage.shutdown)
+        self.assertEqual(stage.depth, 3)
+        self.assertIsNone(self._advance(stage, "f0", 0.00))
+        self.assertIsNone(self._advance(stage, "f1", 0.30))
+        self.assertIsNone(self._advance(stage, "f2", 0.45))
+        # f0 is finished but 0.55 s old while the newest (f2) is 0.10 s old.
+        self.assertIsNone(self._advance(stage, "f3", 0.55))
+        # The newer frames were kept and are still within their budget.
+        staged = self._advance(stage, "f4", 0.60)
+        self.assertEqual((staged.frame, staged.source.pts), ("f1", "f1"))
+        self.assertEqual(self._advance(stage, "f5", 0.61).frame, "f2")
+
+    def test_frame_finishing_after_its_budget_is_not_returned(self):
+        release = threading.Event()
+
+        def prepare(frame, *_args):
+            if frame == "slow":
+                release.wait(5)
+                self.clock[0] = 100.6  # finishes past the 0.5 s budget
+            return frame
+
+        stage = PipelinedInferenceStage(prepare)
+        self.addCleanup(stage.shutdown)
+        self.addCleanup(release.set)
+        self.clock[0] = 100.0
+        stage.advance("slow", 4, 2)
+        self.clock[0] = 100.2
+        threading.Timer(0.02, release.set).start()
+        self.assertIsNone(stage.advance("next", 4, 2))
+
+
+class DeferredResetTests(unittest.TestCase):
+    """A reset that outlives a bounded drain must wait for the stalled job."""
+
+    def setUp(self):
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        self.order = []
+
+        def prepare(frame, *_args):
+            if frame == "stall":
+                self.release.wait(5)
+            self.order.append(frame)
+            return frame
+
+        self.stage = PipelinedInferenceStage(prepare, lambda value: value)
+        self.addCleanup(self.stage.shutdown)
+        self.stage.advance("stall", 4, 2)
+
+    def test_callback_waits_for_the_stalled_job(self):
+        self.assertFalse(self.stage.drain(timeout=0.05))
+        ran = threading.Event()
+        self.assertFalse(self.stage.run_when_idle(
+            lambda: (self.order.append("reset"), ran.set())))
+        self.assertFalse(ran.is_set())
+        self.assertFalse(self.stage.idle)
+        # Nothing new is queued meanwhile, so nothing races the reset.
+        self.assertIsNone(self.stage.advance("f1", 4, 2))
+        self.release.set()
+        self.assertTrue(ran.wait(2))
+        self.assertEqual(self.order, ["stall", "reset"])
+        self.assertTrue(self.stage.idle)
+        self.assertIsNone(self.stage.advance("g0", 4, 2))
+        self.assertIsNone(self.stage.advance("g1", 4, 2))
+        self.assertEqual(self.stage.advance("g2", 4, 2).frame, "g0")
+
+    def test_frames_wait_while_the_deferred_callback_runs(self):
+        self.stage.drain(timeout=0.05)
+        inside, finish = threading.Event(), threading.Event()
+        self.stage.run_when_idle(lambda: (inside.set(), finish.wait(5)))
+        self.release.set()
+        self.assertTrue(inside.wait(2))
+        self.assertFalse(self.stage.idle)
+        self.assertIsNone(self.stage.advance("f1", 4, 2))
+        self.assertNotIn("f1", self.order)
+        finish.set()
+        deadline = time.monotonic() + 2
+        while not self.stage.idle and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(self.stage.idle)
+
+    def test_idle_stage_runs_the_callback_immediately(self):
+        self.release.set()
+        self.assertTrue(self.stage.drain(timeout=2))
+        calls = []
+        self.assertTrue(self.stage.run_when_idle(lambda: calls.append(1)))
+        self.assertEqual(calls, [1])
+
+
 class ChainedStageTests(unittest.TestCase):
     def test_chained_stages_keep_per_stage_order_and_pairing(self):
         seen = {"infer": [], "refine": [], "matte": []}
