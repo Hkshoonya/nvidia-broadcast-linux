@@ -165,7 +165,10 @@ let
       format = "wheel";
       src = pinnedSource "filelock";
       build-system = [ ];
-      preCheck = wheelPreCheck "filelock" (pinnedTestSource securityInputs.filelock);
+      preCheck = wheelPreCheck "filelock" (pinnedTestSource securityInputs.filelock) + ''
+        # Register the test's unlink double only once so mocker.stop restores it.
+        patch --fuzz=0 -p1 < ${./filelock-4.3.3-test-mock-cleanup.patch}
+      '';
       postCheck = "cd ..";
       # The old paths no longer exist in 4.3.3. Only exclude the relocated
       # check that requires virtualenv and would cycle back to filelock.
