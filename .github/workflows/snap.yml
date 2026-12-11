@@ -1,4 +1,4 @@
-name: Verify Store candidates for v1.5.5
+name: Verify stable Store installs for v1.5.5
 
 on:
   workflow_dispatch:
@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   verify:
-    if: github.repository == 'Hkshoonya/nvidia-broadcast-linux' && github.ref == 'refs/heads/verify/v1.5.5-arm64-snap'
+    if: github.repository == 'Hkshoonya/nvidia-broadcast-linux' && github.ref == 'refs/heads/verify/v1.5.5-stable-snap'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
@@ -31,14 +31,11 @@ jobs:
           - arch: amd64
             machine: x86_64
             runner: ubuntu-24.04
-            previous: '192'
           - arch: arm64
             machine: aarch64
             runner: ubuntu-24.04-arm
-            previous: '191'
     env:
       EXPECTED_MACHINE: ${{ matrix.machine }}
-      PREVIOUS_REVISION: ${{ matrix.previous }}
       EXPECTED_REVISION: ${{ matrix.arch == 'amd64' && inputs.amd64_revision || inputs.arm64_revision }}
       EXPECTED_SHA3: ${{ matrix.arch == 'amd64' && inputs.amd64_sha3 || inputs.arm64_sha3 }}
     defaults:
@@ -49,41 +46,30 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Seed settings on the current stable Store revision
+      - name: Fresh-install stable and authenticate the installed Snap
         run: |
           set -euo pipefail
           test "$(uname -m)" = "$EXPECTED_MACHINE"
           [[ "$EXPECTED_REVISION" =~ ^[1-9][0-9]{0,8}$ ]]
           [[ "$EXPECTED_SHA3" =~ ^[0-9a-f]{96}$ ]]
+          if snap list nvbroadcast >/dev/null 2>&1; then
+            echo 'Expected a clean runner without an NV Broadcast installation.' >&2
+            exit 1
+          fi
           sudo snap install nvbroadcast --channel=stable
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = "1.5.4 $PREVIOUS_REVISION"
-          sudo snap connect nvbroadcast:camera
-          sudo snap connect nvbroadcast:audio-record
-          qualified="$HOME/snap/nvbroadcast/common/arm64-qualification"
-          install -d -m 0700 "$qualified"
-          install -m 0600 scripts/verify_arm64_snap_settings.py "$qualified/settings.py"
-          snap run --shell nvbroadcast -c '
-            set -eu
-            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
-              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" seed
-          '
-
-      - name: Upgrade to the candidate and authenticate the installed Snap
-        run: |
-          set -euo pipefail
-          sudo snap refresh nvbroadcast --channel=candidate
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3, $4}')" = "1.5.5 $EXPECTED_REVISION latest/candidate"
+          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3, $4}')" = "1.5.5 $EXPECTED_REVISION latest/stable"
           archive="/var/lib/snapd/snaps/nvbroadcast_$EXPECTED_REVISION.snap"
           installed_digest=$(sudo openssl dgst -sha3-384 -r "$archive" | awk '{print $1}')
           test "$installed_digest" = "$EXPECTED_SHA3"
-          printf 'Verified Store revision %s sha3-384 %s\n' "$EXPECTED_REVISION" "$installed_digest"
+          printf 'Verified stable Store revision %s sha3-384 %s\n' "$EXPECTED_REVISION" "$installed_digest"
+          sudo snap connect nvbroadcast:camera
+          sudo snap connect nvbroadcast:audio-record
           snap run --shell nvbroadcast -c '
             set -eu
             snapctl is-connected camera
             snapctl is-connected audio-record
-            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
-              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" verify
           '
+          printf 'Camera and audio-record interfaces report connected under the Snap profile.\n'
 
       - name: Run genuine CPU and face inference under the Snap profile
         run: |
@@ -127,16 +113,3 @@ jobs:
 
       - name: Record and decode generated audio and video in strict confinement
         run: timeout 90s snap run nvbroadcast --recording-smoke
-
-      - name: Roll back and verify the stable revision and settings
-        run: |
-          set -euo pipefail
-          sudo snap revert nvbroadcast --revision="$PREVIOUS_REVISION"
-          test "$(snap list nvbroadcast | awk 'NR == 2 {print $2, $3}')" = "1.5.4 $PREVIOUS_REVISION"
-          snap run --shell nvbroadcast -c '
-            set -eu
-            snapctl is-connected camera
-            snapctl is-connected audio-record
-            exec "$SNAP/snap/command-chain/gpu-2404-wrapper" "$SNAP/snap/command-chain/desktop-launch" \
-              "$SNAP/bin/python3" -I -B "$SNAP_USER_COMMON/arm64-qualification/settings.py" verify
-          '
