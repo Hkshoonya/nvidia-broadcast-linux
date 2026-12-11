@@ -22,7 +22,7 @@ def _app_class(namespace):
     tree = ast.parse(APP_SOURCE.read_text())
     source = next(node for node in tree.body
                   if isinstance(node, ast.ClassDef) and node.name == "NVBroadcastApp")
-    names = {"_process_frame", "_face_effect_load_score", "_landmark_reuse_frames"}
+    names = {"_process_frame", "_should_infer_inline", "_face_effect_load_score", "_landmark_reuse_frames"}
     body = [copy.deepcopy(node) for node in source.body
             if isinstance(node, ast.FunctionDef) and node.name in names]
     if {node.name for node in body} != names:
@@ -155,6 +155,7 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
         app._autoframe = SimpleNamespace(enabled=False)
         app._mirror = False
         app._inline_inference = True
+        app._video_pipeline = None
         app._video_effects = SimpleNamespace(
             enabled=True, _use_fused_kernel=False,
             last_output_face_overlay=(False, False),

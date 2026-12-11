@@ -454,36 +454,30 @@ class VideoPipeline:
         When inline inference is active, alpha updates must not run in parallel
         against the same cached matte or replacement edges will fight themselves.
         """
-        self._alpha_worker_enabled = enabled
-        if not enabled:
-            with self._alpha_condition:
-                self._alpha_pending = None
-                self._alpha_condition.notify_all()
-
-    def _ensure_alpha_worker(self) -> None:
-        """Start a dedicated alpha worker thread once for this pipeline.
-
-        ONNX Runtime CUDA sessions are stable when one thread owns inference,
-        but they can fail with invalid resource handles if inference hops across
-        many short-lived Python threads. Keep one long-lived worker instead of
-        spawning a fresh thread for each frame.
-        """
         with self._alpha_condition:
-            if self._alpha_shutdown:
-                return
-            if self._alpha_thread and self._alpha_thread.is_alive():
-                return
-            self._alpha_thread = threading.Thread(
-                target=self._alpha_worker_loop,
-                name="nvbroadcast-alpha",
-                daemon=True,
-            )
-            self._alpha_thread.start()
+            self._alpha_worker_enabled = enabled
+            if not enabled:
+                self._alpha_pending = None
+
+    @property
+    def inline_alpha_ready(self) -> bool:
+        """Whether background inference has stopped accepting and processing frames."""
+        with self._alpha_condition:
+            return not self._alpha_worker_enabled and not self._effects_busy
 
     def _submit_alpha_frame(self, frame_data: bytes, width: int, height: int) -> None:
-        """Queue the newest frame for background alpha inference."""
-        self._ensure_alpha_worker()
+        """Queue the newest frame on a persistent background inference worker."""
         with self._alpha_condition:
+            if not self._alpha_worker_enabled or self._alpha_shutdown:
+                return
+            # Reuse one thread so CUDA inference keeps a stable owner.
+            if self._alpha_thread is None or not self._alpha_thread.is_alive():
+                self._alpha_thread = threading.Thread(
+                    target=self._alpha_worker_loop,
+                    name="nvbroadcast-alpha",
+                    daemon=True,
+                )
+                self._alpha_thread.start()
             self._alpha_pending = (frame_data, width, height)
             self._alpha_condition.notify()
 
@@ -505,7 +499,9 @@ class VideoPipeline:
                 if self._frame_count <= 10 or self._frame_count % 300 == 0:
                     print(f"[NV Broadcast] Alpha/effects error: {e}", flush=True)
             finally:
-                self._effects_busy = False
+                with self._alpha_condition:
+                    self._effects_busy = False
+                    self._alpha_condition.notify_all()
 
     def _stop_alpha_worker(self, timeout_seconds: float = 0.5) -> None:
         """Stop the dedicated alpha worker during app shutdown."""

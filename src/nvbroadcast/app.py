@@ -1584,7 +1584,7 @@ class NVBroadcastApp(Adw.Application):
             and self._video_effects.enabled
             and self._video_effects.gpu_output_eligible()
         )
-        return gpu_pure, self._mirror, self._inline_inference
+        return gpu_pure, self._mirror, self._should_infer_inline()
 
     def _process_frame(self, frame_data: bytes, width: int, height: int) -> bytes:
         """Inline callback — processes EVERY frame with ALL effects.
@@ -1653,7 +1653,7 @@ class NVBroadcastApp(Adw.Application):
             and self._video_effects.enabled
         )
         if self._video_effects.enabled:
-            if self._inline_inference:
+            if self._should_infer_inline():
                 result_frame = self._video_effects.process_frame_array(
                     result_frame, width, height, mirror=gpu_mirror)
             else:
@@ -1760,11 +1760,21 @@ class NVBroadcastApp(Adw.Application):
             and getattr(self._video_effects, "mode", "") == "replace"
         )
 
+    def _should_infer_inline(self) -> bool:
+        pipeline = self._video_pipeline
+        # Continue compositing the cached matte while the old worker finishes.
+        return self._inline_inference and (
+            pipeline is None or pipeline.inline_alpha_ready
+        )
+
     def _refresh_inference_policy(self) -> None:
         inline = self._compute_inline_inference()
+        pipeline = self._video_pipeline
+        if inline and pipeline is not None:
+            pipeline.set_alpha_worker_enabled(False)
         self._inline_inference = inline
-        if self._video_pipeline:
-            self._video_pipeline.set_alpha_worker_enabled(not inline)
+        if not inline and pipeline is not None:
+            pipeline.set_alpha_worker_enabled(True)
 
     def _update_pipeline_mode(self):
         if self._video_pipeline:
@@ -1786,6 +1796,7 @@ class NVBroadcastApp(Adw.Application):
             return
         self._video_effects.mode = mode
         self.config.video.background_mode = mode
+        self._refresh_inference_policy()
         save_config(self.config)
 
     def set_bg_image(self, path: str):
@@ -1864,7 +1875,6 @@ class NVBroadcastApp(Adw.Application):
         self._refresh_inference_policy()
         if self._video_pipeline:
             self._video_pipeline.set_effects_fps(effects_fps)
-            self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
         self._sync_gpu_frame_path()
 
         save_config(self.config)
