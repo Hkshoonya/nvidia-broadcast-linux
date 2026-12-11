@@ -49,7 +49,7 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertIn("See [CHANGELOG.md](./CHANGELOG.md)", readme)
         # Website native downloads are updated after release publication;
         # Snap channel availability is reported separately.
-        published = "1.5.4"
+        published = "1.5.5"
         self.assertIn(f"nvbroadcast_{published}-1_all.deb", docs_index)
         self.assertIn(f"nvbroadcast-{published}-1.noarch.rpm", docs_index)
         self.assertIn(f"NVBroadcast-{published}-1.pkg", docs_index)
@@ -194,7 +194,7 @@ yum() { repo_install "$@"; }
         nodes = {node["@type"]: node for node in graph}
         self.assertEqual(nodes["WebSite"]["url"], f"{canonical}/")
         application = nodes["SoftwareApplication"]
-        self.assertEqual(application["softwareVersion"], "1.5.4")
+        self.assertEqual(application["softwareVersion"], "1.5.5")
         self.assertEqual(application["applicationCategory"], "MultimediaApplication")
         self.assertEqual(application["offers"]["price"], "0")
 

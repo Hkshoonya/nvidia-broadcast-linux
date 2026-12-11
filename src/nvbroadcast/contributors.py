@@ -126,9 +126,9 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
     ),
     Contributor(
         "MrElmida", "MrElmida", tier=ContributionTier.CONTRIBUTOR,
-        areas=("Source installation",),
-        summary="Keep distro TensorFlow out of source-install runtimes.",
-        evidence=_pull_requests(221),
+        areas=("Source installation", "CUDA runtime"),
+        summary="Source runtime isolation and cuDNN sub-library compatibility.",
+        evidence=_pull_requests(221, 222),
     ),
 )
 
