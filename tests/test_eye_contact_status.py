@@ -32,6 +32,7 @@ class EyeContactAppStatusTests(unittest.TestCase):
         app = self._app()
         tracker = SimpleNamespace(
             ready=True, request_async=mock.Mock(return_value=None),
+            completed_for_frame=mock.Mock(return_value=(False, None)),
             detection_status=FaceTrackingStatus("waiting"),
         )
         with (

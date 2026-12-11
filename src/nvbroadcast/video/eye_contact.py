@@ -23,7 +23,7 @@ _EYE_CONTACT_MODES = ("natural", "gaze_lock")
 
 @dataclass(frozen=True)
 class EyeContactStatus:
-    """Bounded processing state; active means a nonzero warp, not gaze accuracy."""
+    """Processing state based on RGB changes after applying a warp."""
     state: str
     corrected_eyes: int = 0
 
@@ -403,9 +403,10 @@ class EyeContactCorrector:
         mask = np.clip(mask, 0.0, 1.0)[:, :, np.newaxis]
 
         original_color = eye_roi[:, :, :3]
-        blended = (
-            warped.astype(np.float32) * mask
-            + original_color.astype(np.float32) * (1.0 - mask)
-        ).astype(np.uint8)
+        original_float = original_color.astype(np.float32)
+        # Blend the difference so matching colors stay byte-identical.
+        blended = (original_float + (warped - original_float) * mask).astype(np.uint8)
+        if np.array_equal(blended, original_color):
+            return False
         frame[y1:y2, x1:x2, :3] = blended
         return True
