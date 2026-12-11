@@ -1678,23 +1678,28 @@ class NVBroadcastApp(Adw.Application):
             if self._video_effects.enabled:
                 alpha_u8 = self._video_effects.latest_final_matte_u8(width, height)
 
-            if landmarker.ready and (self._eye_contact.enabled or self._relighter.enabled):
-                # Prefer this source frame's completion, including no face.
-                # Keep the earlier snapshot while detection is pending.
-                matched, completed = landmarker.completed_for_frame(raw_frame)
-                if matched:
-                    landmarks = completed
-
+            matched = False
             if self._eye_contact.enabled:
+                if landmarker.ready:
+                    # An exact completion can also report no face.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
                 if landmarks is not None:
                     result_frame = self._eye_contact.process_frame(result_frame, landmarks=landmarks)
                 else:
                     self._eye_contact.set_tracking_status(
                         landmarker.detection_status.state if landmarker.ready else "unavailable"
                     )
-            if self._relighter.enabled and landmarks is not None:
-                result_frame = self._relighter.process_frame(
-                    result_frame, alpha_u8, landmarks=landmarks)
+            if self._relighter.enabled:
+                if landmarker.ready and not matched:
+                    # Detection may finish while Eye Contact is processing.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
+                if landmarks is not None:
+                    result_frame = self._relighter.process_frame(
+                        result_frame, alpha_u8, landmarks=landmarks)
 
         if self._autoframe.enabled:
             result_frame = self._autoframe.process_frame_array(result_frame, width, height)

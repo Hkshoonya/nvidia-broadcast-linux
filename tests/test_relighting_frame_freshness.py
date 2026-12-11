@@ -125,7 +125,7 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
                              latest=different)
             elif completion == "steady":
                 state.update(completed_frame=frame, completed_result=old)
-            elif completion != "none":
+            elif completion not in ("none", "during_eye"):
                 raise AssertionError("Unknown generated completion schedule")
             return composite_frame
 
@@ -133,6 +133,9 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
             def process(frame, *args, **kwargs):
                 events.append(name)
                 self.assertIs(frame, composite_frame)
+                if name == "eye" and completion == "during_eye":
+                    state.update(completed_frame=state["requested_raw"],
+                                 completed_result=current, latest=current)
                 return frame
             return mock.Mock(side_effect=process)
 
@@ -199,6 +202,18 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
             run.composite, landmarks=run.old)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.old)
+
+    def test_relighting_uses_completion_that_arrived_during_eye_contact(self):
+        run = self.run_frame("during_eye")
+
+        run.app._eye_contact.process_frame.assert_called_once_with(
+            run.composite, landmarks=run.old)
+        run.app._relighter.process_frame.assert_called_once_with(
+            run.composite, run.alpha, landmarks=run.current)
+        self.assertEqual(run.tracker.completed_for_frame.call_args_list,
+                         [mock.call(run.raw), mock.call(run.raw)])
+        self.assertEqual(run.events[-4:],
+                         ["completion_lookup", "eye", "completion_lookup", "relight"])
 
     def test_current_no_face_completion_drops_stale_effect_landmarks(self):
         run = self.run_frame("no_face")
