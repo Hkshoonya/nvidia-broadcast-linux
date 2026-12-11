@@ -473,40 +473,57 @@ sudo apt install -y \
 python3 -m venv .venv --system-site-packages
 source .venv/bin/activate
 export PYTHONNOUSERSITE=1
+```
 
-# 3. Install exactly one ONNX Runtime variant
+Choose one ONNX Runtime variant for the new environment.
+
+**CPU**
+
+```bash
 pip install -e ".[cpu]"
+```
 
-# For NVIDIA GPU acceleration on Linux x86_64, choose CUDA instead:
-pip install -e ".[cuda]"
+**NVIDIA CUDA on Linux x86_64**
 
-# Optional: preserve the OpenAI Whisper compatibility backend:
-pip install -e ".[cpu,meeting]"  # or .[cuda,meeting]
+```bash
+python scripts/install_runtime_variant.py --project . --variant cuda --editable --source-venv .venv
+```
 
-# 4. Optional: CuPy-only retry for GPU compositing
+The manual CUDA command uses the same setup as the source installer. It prepares
+cuDNN in the virtual environment before checking the CUDA execution provider.
+
+**Optional CuPy-only retry for GPU compositing**
+
+```bash
 pip install "cupy-cuda12x>=14.1.1,<15" nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12
+```
 
-# 5. Virtual camera
+**Virtual camera and launch**
+
+```bash
 sudo modprobe v4l2loopback devices=1 video_nr=10 \
     card_label="NVbroadcast" exclusive_caps=1 max_buffers=4
 
 # Use another output node if /dev/video10 conflicts:
 NVBROADCAST_VCAM_DEVICE_NUM=11 ./scripts/setup_v4l2loopback.sh
 
-# 6. Run
+# Launch
 python -m nvbroadcast
 ```
 
-The `.[meeting]` compatibility extra retains the guarded `openai-whisper`
-backend on Python versions below 3.14 without selecting an ONNX Runtime owner.
-Combine it with exactly one runtime variant as `.[cpu,meeting]` or
-`.[cuda,meeting]`. Because `faster-whisper` declares `onnxruntime` directly,
-plain pip extras cannot safely install both meeting backends while preserving
-strict runtime ownership. Use the source installer for the complete meeting
-stack:
+To add meeting transcription to a CUDA video setup, add `--meeting-backends faster` to the manual
+CUDA command. The installer adds `faster-whisper` while retaining the selected
+ONNX Runtime distribution. Meeting transcription uses the CPU by default. Avoid
+adding `.[cuda,meeting]` with plain pip.
+OpenAI Whisper's PyTorch dependency can install another cuDNN distribution that
+writes to the same library paths.
+
+The `.[cpu,meeting]` compatibility extra adds `openai-whisper` on Python versions
+below 3.14. Use the source installer to add both supported meeting backends to
+an installer-managed CPU runtime.
 
 ```bash
-./install.sh --runtime auto --with-meeting
+./install.sh --runtime cpu --with-meeting
 ```
 
 This installs support dependencies through project metadata, installs
