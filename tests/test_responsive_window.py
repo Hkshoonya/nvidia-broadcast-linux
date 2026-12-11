@@ -729,6 +729,38 @@ class ResponsiveWindowTests(unittest.TestCase):
         self.assertAlmostEqual(adjustment.get_value(), end)
         self.assertGreater(end, 0)
 
+    def test_flatpak_pulse_reopen_note_fits_minimum_audio_panel(self):
+        with (
+            mock.patch("nvbroadcast.ui.window.running_in_flatpak", return_value=True),
+            mock.patch("nvbroadcast.ui.window.flatpak_pulse_socket_requires_reopen",
+                       return_value=False) as requires_reopen,
+        ):
+            self.window = NVBroadcastWindow(self.app)
+            self.addCleanup(self.window.destroy)
+            self._show(420, 540)
+            self.window._audio_section_btn.set_active(True)
+            self._settle()
+            note = self.window._flatpak_pulse_note
+            self.assertFalse(note.get_visible())
+            update = next(callback for _, callback in reversed(self.periodic_callbacks)
+                          if callback.__name__ == "_update_perf")
+            requires_reopen.return_value = True
+            self.assertTrue(update())
+            self._settle()
+            self.assertTrue(note.get_mapped())
+            self.assertIn("fully quit Broadcast, then reopen it", note.get_text())
+            self.assertFalse(note.get_layout().is_ellipsized())
+            content = self.window.get_content()
+            for widget in (self.window._mic_selector._dropdown, note):
+                success, bounds = widget.compute_bounds(content)
+                self.assertTrue(success)
+                self.assertGreater(bounds.get_height(), 0)
+                self.assertLessEqual(bounds.get_x() + bounds.get_width(), self.window.get_width())
+                self.assertLessEqual(bounds.get_y() + bounds.get_height(), self.window.get_height())
+            requires_reopen.return_value = False
+            self.assertTrue(update())
+            self.assertFalse(note.get_visible())
+
     def test_divider_can_give_stacked_controls_more_vertical_space(self):
         self._show(600, 640)
         before = self.scroll.get_height()
