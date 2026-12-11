@@ -511,9 +511,10 @@ NVBROADCAST_VCAM_DEVICE_NUM=11 ./scripts/setup_v4l2loopback.sh
 python -m nvbroadcast
 ```
 
-For meeting transcription on CUDA, add `--meeting-backends faster` to the manual
+To add meeting transcription to a CUDA video setup, add `--meeting-backends faster` to the manual
 CUDA command. The installer adds `faster-whisper` while retaining the selected
-ONNX Runtime distribution. Avoid adding `.[cuda,meeting]` with plain pip.
+ONNX Runtime distribution. Meeting transcription uses the CPU by default. Avoid
+adding `.[cuda,meeting]` with plain pip.
 OpenAI Whisper's PyTorch dependency can install another cuDNN distribution that
 writes to the same library paths.
 

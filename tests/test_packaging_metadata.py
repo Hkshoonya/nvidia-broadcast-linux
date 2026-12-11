@@ -1934,7 +1934,7 @@ printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
         )
         self.assertIn("`.[cpu,meeting]`", readme)
         self.assertIn("`--meeting-backends faster` to the manual", readme)
-        self.assertIn("Avoid adding `.[cuda,meeting]` with plain pip.", readme)
+        self.assertIn("adding `.[cuda,meeting]` with plain pip.", readme)
         self.assertIn("./install.sh --runtime cpu --with-meeting", readme)
 
     def test_macos_source_support_is_distinct_from_pkg_wheel_baseline(self):
