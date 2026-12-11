@@ -1442,7 +1442,9 @@ class NVBroadcastApp(Adw.Application):
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
-        self._video_pipeline.set_inference_gate(self._inference_stage_idle)
+        # A direct GPU frame may follow a mixed frame without rebuilding the
+        # capture. Retire queued mattes that the direct path cannot consume.
+        self._video_pipeline.set_inference_gate(self._retire_inference_stage)
         self._apply_alpha_worker_policy()
         self._sync_gpu_frame_path(output_format)
         startup_trace.mark("gpu frame path ready")

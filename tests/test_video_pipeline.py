@@ -1837,6 +1837,70 @@ class DelayedEffectValidationTests(unittest.TestCase):
 
 
 class DirectGpuInferenceGateTests(unittest.TestCase):
+    def test_switch_from_mixed_to_direct_retires_queued_frames(self):
+        from nvbroadcast import app as app_module
+        from nvbroadcast.core.config import AppConfig
+        from nvbroadcast.video.inference_stage import PipelinedInferenceStage
+
+        processor = mock.Mock()
+        processor.configure.return_value = True
+        processor.download_bgra.return_value = mock.Mock(tobytes=lambda: b"\x01" * 32)
+        processor.download_yuy2.return_value = mock.Mock(tobytes=lambda: b"\x02" * 16)
+        pipeline = GpuPathFailureBridgingTests._make_pipeline(self, processor)
+        pipeline._capture_generation = 3
+
+        app = app_module.NVBroadcastApp.__new__(app_module.NVBroadcastApp)
+        app.config = AppConfig(performance_profile="max_quality")
+        app._video_pipeline = None
+        app._pipeline_teardown = None
+        app._inference_stage_owner = None
+        app._inference_stage = PipelinedInferenceStage(lambda frame, _w, _h: frame)
+        self.addCleanup(app._inference_stage.shutdown)
+        app._inline_inference = True
+        app._video_effects = SimpleNamespace(enabled=True, gpu_output_eligible=lambda: True)
+        app._eye_contact = SimpleNamespace(enabled=True, reset_status=mock.Mock())
+        app._beautifier = SimpleNamespace(enabled=False)
+        app._relighter = SimpleNamespace(enabled=False)
+        app._autoframe = SimpleNamespace(enabled=False)
+        app._mirror = False
+        app._sync_gpu_frame_path = mock.Mock(side_effect=lambda *_: setattr(
+            pipeline, "_frame_plan", app._gpu_frame_plan))
+        app._use_nvdec = False
+        app._vcam_available = False
+        app._active_vcam_device = mock.Mock(return_value="/dev/test-output")
+        app._get_valid_fps = mock.Mock(return_value=app.config.video.fps)
+        app._reset_frame_state = mock.Mock()
+        app._sync_tray_status = mock.Mock()
+        app._window = mock.Mock()
+        app._window.get_visible.return_value = False
+
+        app_sink = GpuPathFailureBridgingTests._make_appsink()
+        buffer = app_sink.emit.return_value.get_buffer.return_value
+        buffer.map.return_value = (True, mock.Mock(data=b"\x00" * 12))
+        with (
+            mock.patch.object(app_module, "VideoPipeline", return_value=pipeline),
+            mock.patch.object(app_module, "save_config"),
+            mock.patch("nvbroadcast.video.virtual_camera.resolve_camera_device", return_value="/dev/test"),
+            mock.patch("nvbroadcast.video.virtual_camera.select_camera_mode", return_value={
+                "width": app.config.video.width, "height": app.config.video.height,
+                "fps": app.config.video.fps,
+            }),
+            mock.patch.multiple(pipeline, configure=mock.DEFAULT, build=mock.DEFAULT,
+                                start=mock.DEFAULT, prepare_recording_codecs=mock.DEFAULT),
+        ):
+            self.assertTrue(app._do_start_pipeline("/dev/test"))
+            pipeline._on_effects_sample_gpu(app_sink, 3)
+            app._inference_stage._pending[0].future.result(timeout=2)
+            processor.composite.assert_not_called()
+
+            app.set_eye_contact(False)
+            self.assertFalse(pipeline._rebuild_pending)
+            pipeline._on_effects_sample_gpu(app_sink, 3)
+
+        processor.composite.assert_called_once_with(mirror=False, inline_inference=True)
+        pipeline._vcam_appsrc.emit.assert_called_once()
+        self.assertTrue(app._inference_stage.idle)
+
     def _run(self, gate_open):
         processor = mock.Mock()
         processor.configure.return_value = True
