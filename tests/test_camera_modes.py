@@ -177,6 +177,57 @@ ioctl: VIDIOC_ENUM_FMT
             timeout=3,
         )
 
+    def test_list_camera_devices_recovers_after_late_default_node_failure(self):
+        listing = (
+            "USB Camera (usb:test):\n"
+            "\t/dev/video3\n"
+            "\t/dev/video2 <- /dev/video4\n\n"
+            "NV Broadcast (platform:v4l2loopback-010):\n"
+            "\t/dev/video10\n"
+        )
+        info = {
+            "/dev/video3": "Device Caps : 0x04800000\n\tMetadata Capture\n",
+            "/dev/video2": "Device Caps : 0x04000001\n\tVideo Capture\n",
+        }
+
+        def run(args, **_kwargs):
+            if args == ["v4l2-ctl", "--list-devices"]:
+                return subprocess.CompletedProcess(
+                    args, 1, listing, "Cannot open device /dev/video0, exiting.\n"
+                )
+            if args[:3] == ["v4l2-ctl", "-D", "-d"]:
+                return subprocess.CompletedProcess(args, 0, info[args[3]], "")
+            if args == ["v4l2-ctl", "-d", "/dev/video2", "--list-formats-ext"]:
+                return subprocess.CompletedProcess(args, 1, "", "")
+            raise AssertionError(f"Unexpected command: {args}")
+
+        with mock.patch("nvbroadcast.video.virtual_camera.subprocess.run", side_effect=run):
+            self.assertEqual(
+                list_camera_devices(),
+                [{"name": "USB Camera (usb:test)", "device": "/dev/video2"}],
+            )
+
+    def test_list_camera_devices_ignores_invalid_partial_output(self):
+        valid_listing = "USB Camera:\n\t/dev/video2\n"
+        default_error = "Cannot open device /dev/video0, exiting.\n"
+        cases = (
+            (1, "", default_error),
+            (1, "garbled text\n\t/dev/video2\n", default_error),
+            (1, "USB Camera:\n\t/dev/video2/../other\n", default_error),
+            (1, valid_listing, "Unexpected command failure\n"),
+            (-15, valid_listing, default_error),
+        )
+
+        for returncode, stdout, stderr in cases:
+            with self.subTest(returncode=returncode, stdout=stdout, stderr=stderr), mock.patch(
+                "nvbroadcast.video.virtual_camera.subprocess.run",
+                return_value=subprocess.CompletedProcess(
+                    ["v4l2-ctl", "--list-devices"], returncode, stdout, stderr
+                ),
+            ) as run:
+                self.assertEqual(list_camera_devices(), [])
+                run.assert_called_once()
+
     def test_list_camera_modes_includes_raw_only_modes(self):
         output = """
 ioctl: VIDIOC_ENUM_FMT
