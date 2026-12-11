@@ -6,11 +6,11 @@ Changes accepted after the v1.5.5 release freeze will be recorded here.
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
-**Release preparation.** This version is not yet published. The changes below
-are included in the proposed release tree; exact package verification and
-candidate acceptance are recorded separately in
-[the release notes](docs/RELEASE_NOTES_1.5.5.md). Published v1.5.4 artifacts
-retain their recorded identities.
+**Published December 11, 2026.** Get the native installers from
+[GitHub Releases](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.5)
+or install from the [Snap Store stable channel](https://snapcraft.io/nvbroadcast).
+See the [release notes](docs/RELEASE_NOTES_1.5.5.md) for package verification
+and outstanding hardware and playback checks.
 
 - **Start in the tray** - Use `nvbroadcast --minimized` after initial setup.
   A second launch shows the window. The app also shows it when the tray is
