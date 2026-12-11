@@ -1123,9 +1123,18 @@ yum() { repo_install "$@"; }
 
     def test_readme_documents_cuda_extra_for_source_gpu_installs(self):
         readme = (REPO_ROOT / "README.md").read_text()
-        self.assertIn('pip install -e ".[cuda]"', readme)
+        manual = readme.split("<summary>Click to expand manual install steps</summary>", 1)[1]
+        manual = manual.split("</details>", 1)[0]
+        blocks = manual.split("```")[1::2]
+        cpu = next(block for block in blocks if 'pip install -e ".[cpu]"' in block)
+        cuda = next(block for block in blocks if "--variant cuda --editable" in block)
+        self.assertNotEqual(cpu, cuda)
+        self.assertIn(
+            "python scripts/install_runtime_variant.py --project . "
+            "--variant cuda --editable --source-venv .venv", cuda,
+        )
+        self.assertNotIn('pip install -e ".[cuda]"', manual)
         self.assertIn('./install.sh --runtime cuda', readme)
-        self.assertIn('pip install -e ".[cpu]"', readme)
         self.assertIn("Never overlay `.[cuda]`", readme)
         self.assertIn(
             'pip install "cupy-cuda12x>=14.1.1,<15" '
@@ -1924,8 +1933,9 @@ printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
             any(item.startswith("faster-whisper") for item in extras["meeting"])
         )
         self.assertIn("`.[cpu,meeting]`", readme)
-        self.assertIn("`.[cuda,meeting]`", readme)
-        self.assertIn("./install.sh --runtime auto --with-meeting", readme)
+        self.assertIn("`--meeting-backends faster` to the manual", readme)
+        self.assertIn("Avoid adding `.[cuda,meeting]` with plain pip.", readme)
+        self.assertIn("./install.sh --runtime cpu --with-meeting", readme)
 
     def test_macos_source_support_is_distinct_from_pkg_wheel_baseline(self):
         installer = (REPO_ROOT / "install_macos.sh").read_text()
