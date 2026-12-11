@@ -128,7 +128,7 @@ class FusedOverlayFallbackTests(unittest.TestCase):
             return frame
 
         tracker = SimpleNamespace(ready=False)
-        app_cls = _methods("src/nvbroadcast/app.py", "NVBroadcastApp", {"_process_frame"},
+        app_cls = _methods("src/nvbroadcast/app.py", "NVBroadcastApp", {"_process_frame", "_should_infer_inline"},
                            {"get_shared_landmarker": lambda: tracker})
         app = app_cls()
         app._beautifier = SimpleNamespace(enabled=True, prime_face_cache=lambda *_a, **_k: None,
@@ -139,6 +139,7 @@ class FusedOverlayFallbackTests(unittest.TestCase):
         app._perf_monitor = SimpleNamespace(tick=lambda: None)
         app._mirror = False
         app._inline_inference = True
+        app._video_pipeline = None
         self.app = app
 
     def frame(self):
