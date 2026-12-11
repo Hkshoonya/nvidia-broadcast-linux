@@ -8,9 +8,12 @@
 import os
 import platform
 import shutil
+import stat
 import sys
 import ctypes
+import hashlib
 import importlib.metadata
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -325,13 +328,254 @@ def preload_nvidia_runtime_libs() -> None:
                 lib_dir = Path(spec.submodule_search_locations[0]) / "lib"
                 if not lib_dir.is_dir():
                     continue
-                pending.extend(
+                libs = [
                     so for so in sorted(lib_dir.glob("*.so*"))
                     if so.name.split(".so")[0] not in _NVIDIA_PRELOAD_SKIP
-                )
+                ]
+                if pkg == "nvidia.cudnn":
+                    alias_dir = load_cudnn_through_aliases(lib_dir)
+                    if alias_dir is not None:
+                        # Load every cuDNN library through the alias
+                        # directory so each one's $ORIGIN sees the aliases.
+                        libs = [
+                            alias_dir / so.name
+                            if (alias_dir / so.name).exists() else so
+                            for so in libs
+                        ]
+                pending.extend(libs)
         _load_in_dependency_order(pending)
     except Exception:
         pass
+
+
+def _cudnn_alias_root() -> Path:
+    """Return a per-user writable directory for cuDNN loader aliases."""
+    snap_user_common = os.getenv("SNAP_USER_COMMON", "").strip()
+    if snap_user_common:
+        return Path(snap_user_common) / "cudnn-aliases"
+    cache_home = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return cache_home / "nvbroadcast" / "cudnn-aliases"
+
+
+def _ensure_symlink(link: Path, target: Path) -> None:
+    """Point link at target, replacing any stale entry atomically."""
+    try:
+        if link.is_symlink() and os.readlink(link) == str(target):
+            return
+    except OSError:
+        pass
+    tmp = link.with_name(f".{link.name}.{os.getpid()}.tmp")
+    tmp.unlink(missing_ok=True)
+    tmp.symlink_to(target)
+    os.replace(tmp, link)
+
+
+def _cudnn_wheel_version(lib_dir: Path) -> tuple[int, int, int] | None:
+    """Return the cuDNN version of the wheel that owns lib_dir, from metadata."""
+    for dist in importlib.metadata.distributions():
+        name = (dist.metadata["Name"] or "").lower().replace("_", "-")
+        if not name.startswith("nvidia-cudnn"):
+            continue
+        try:
+            if Path(dist.locate_file("nvidia/cudnn/lib")).resolve() != lib_dir:
+                continue
+            major, minor, patch = (int(part) for part in dist.version.split(".")[:3])
+        except (OSError, TypeError, ValueError):
+            continue
+        return major, minor, patch
+    return None
+
+
+def _trusted_ancestors(real: Path) -> bool:
+    """Whether ``real`` and its ancestors can only be changed by us or root.
+
+    Each must be owned by this user or root, and either not writable by
+    group or others, or sticky like /tmp (others cannot replace our entries).
+    """
+    uid = os.geteuid()
+    for directory in (real, *real.parents):
+        try:
+            info = os.stat(directory)
+        except OSError:
+            return False
+        if info.st_uid not in (uid, 0):
+            return False
+        if (info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+                and not info.st_mode & stat.S_ISVTX):
+            return False
+    return True
+
+
+def _private_directory(path: Path) -> Path | None:
+    """Return the real path of ``path`` if no other user can change it.
+
+    The alias directory decides which files the loader maps, so it is used
+    only if the directory it resolves to, after following every symlink in
+    the configured cache path, is owned by this user and not writable by
+    group or others, and its ancestors pass ``_trusted_ancestors``. A cache
+    path that resolves into another user's or a shared directory returns None.
+    """
+    try:
+        real = path.resolve(strict=True)
+        info = os.lstat(real)
+    except (OSError, RuntimeError):
+        return None
+    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & (stat.S_IWGRP | stat.S_IWOTH)):
+        return None
+    return real if _trusted_ancestors(real.parent) else None
+
+
+def _make_private_directory(path: Path) -> Path | None:
+    """Create ``path`` privately and return its verified real path.
+
+    Nothing is created unless the deepest existing part of the path resolves
+    to a trusted location, so a cache path that points into a shared
+    directory leaves no trace there. New parts are created with mode 0700.
+    """
+    existing = path
+    while not existing.exists():
+        if existing.parent == existing:
+            return None
+        existing = existing.parent
+    try:
+        real_existing = existing.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if existing != path and not _trusted_ancestors(real_existing):
+        return None
+    try:
+        current = real_existing
+        for part in path.relative_to(existing).parts:
+            current = current / part
+            current.mkdir(mode=0o700, exist_ok=True)
+    except (OSError, ValueError):
+        return None
+    return _private_directory(path)
+
+
+def _cudnn_alias_names(
+    libs: list[Path], version: tuple[int, int, int] | None,
+) -> dict[str, Path]:
+    suffixes = ["9"]
+    if version is not None and version[0] == 9:
+        major, minor, patch = version
+        suffixes += [f"{major}.{minor}.{patch}", f"{major}.{minor}"]
+    return {
+        f"{so.name[: -len('.so.9')]}.so.{suffix}": so
+        for so in libs for suffix in suffixes
+    }
+
+
+def _write_cudnn_aliases(
+    alias_dir: Path, libs: list[Path], version: tuple[int, int, int] | None,
+) -> None:
+    """Make ``alias_dir`` hold exactly the aliases for this wheel version.
+
+    After an in-place wheel upgrade, links for the previous version would
+    otherwise remain and answer that version's lookups with the new wheel's
+    files, so cuDNN aliases that are not expected for the current version
+    are removed.
+    """
+    expected = _cudnn_alias_names(libs, version)
+    for entry in alias_dir.iterdir():
+        name = entry.name
+        if name.startswith("libcudnn") and ".so" in name and name not in expected:
+            entry.unlink(missing_ok=True)
+    for name, so in expected.items():
+        _ensure_symlink(alias_dir / name, so)
+
+
+_CUDNN_ALIAS_DIRS: dict[Path, Path] = {}
+
+
+def load_cudnn_through_aliases(
+    lib_dir: Path, alias_root: Path | None = None,
+) -> Path | None:
+    """Load the wheel cuDNN so its versioned sub-library lookups stay inside it.
+
+    cuDNN 9 dlopen()s its sub-libraries by full version first
+    (libcudnn_graph.so.9.28.1, then .so.9.28, then .so.9), searching its
+    $ORIGIN RUNPATH and then the system library path. Wheels ship only
+    .so.9, so a distribution cuDNN of the same version (Arch/CachyOS
+    ``cudnn``, pulled in by ``onnxruntime-cuda``) answered the versioned
+    lookup. Two cuDNN builds then shared the process, every convolution
+    failed, and ONNX Runtime silently retried on CPU.
+
+    The wheel directory may be read-only (system or Snap installs), so the
+    aliases live in a private per-user directory instead: symlinks named
+    like the wheel files plus their versioned names, all pointing at the
+    wheel files. libcudnn.so.9 is loaded through that directory, so its
+    $ORIGIN is the alias directory and every versioned lookup resolves to
+    a wheel file. libcudnn.so.9 opens libcudnn_graph while it is being
+    loaded, so the versioned names must exist first; the version comes from
+    the wheel metadata. Returns the alias directory, or None if cuDNN could
+    not be loaded through one (the caller then preloads the wheel as before).
+    """
+    try:
+        lib_dir = lib_dir.resolve()
+        libs = sorted(
+            so for so in lib_dir.glob("libcudnn*.so.9")
+            if so.is_file() and not so.is_symlink()
+        )
+    except OSError:
+        return None
+    if lib_dir / "libcudnn.so.9" not in libs:
+        return None
+    if lib_dir in _CUDNN_ALIAS_DIRS:
+        return _CUDNN_ALIAS_DIRS[lib_dir]
+    version = _cudnn_wheel_version(lib_dir)
+    key = hashlib.sha256(str(lib_dir).encode()).hexdigest()[:16]
+    # Loaded through its verified real path, so $ORIGIN cannot change with a
+    # symlink in the configured cache path after the check.
+    alias_dir = _make_private_directory((alias_root or _cudnn_alias_root()) / key)
+    try:
+        if alias_dir is None:
+            raise OSError("alias cache is not private")
+        _write_cudnn_aliases(alias_dir, libs, version)
+    except OSError:
+        try:
+            # No private writable cache: use a private directory for this
+            # process. It must outlive cuDNN's lazy sub-library loads, so it
+            # is left for the OS to clean with the rest of the temp directory.
+            alias_dir = _private_directory(
+                Path(tempfile.mkdtemp(prefix="nvbroadcast-cudnn-")))
+            if alias_dir is None:
+                return None
+            _write_cudnn_aliases(alias_dir, libs, version)
+        except OSError:
+            return None
+    try:
+        ctypes.CDLL(str(alias_dir / "libcudnn.so.9"), mode=ctypes.RTLD_GLOBAL)
+    except OSError:
+        return None
+    foreign = foreign_cudnn_libraries()
+    if foreign:
+        print("[NV Broadcast] WARNING: cuDNN sub-libraries were loaded from "
+              "outside the runtime: " + ", ".join(foreign), flush=True)
+    _CUDNN_ALIAS_DIRS[lib_dir] = alias_dir
+    return alias_dir
+
+
+def foreign_cudnn_libraries() -> list[str]:
+    """Return mapped cuDNN files outside the directory libcudnn.so.9 came from.
+
+    A non-empty result means two cuDNN builds share the process, which makes
+    every cuDNN convolution fail.
+    """
+    try:
+        with open("/proc/self/maps", encoding="utf-8", errors="replace") as maps:
+            paths = {
+                line.split(None, 5)[5].strip()
+                for line in maps
+                if "libcudnn" in line and len(line.split(None, 5)) == 6
+            }
+    except OSError:
+        return []
+    primary = {Path(p).parent for p in paths if Path(p).name == "libcudnn.so.9"}
+    if not primary:
+        return []
+    return sorted(p for p in paths if Path(p).parent not in primary)
 
 
 # Drop-in interposers for host BLAS/FFTW. Nothing in the inference stack

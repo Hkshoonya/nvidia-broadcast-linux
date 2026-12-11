@@ -4,6 +4,16 @@
 
 Changes accepted after the v1.5.5 release freeze will be recorded here.
 
+- **Keep RVM convolutions on CUDA beside a system cuDNN** - Load the wheel cuDNN
+  through versioned aliases in a private per-user directory, so its
+  sub-library lookups no longer reach a distribution cuDNN of the same version
+  (Arch/CachyOS `cudnn`). Previously every convolution failed and ONNX Runtime
+  silently ran RVM on CPU. Read-only wheel directories are supported, and a
+  runtime CPU fallback is now logged together with any second cuDNN build.
+  The alias directory is used only where its cache path really resolves to a
+  directory private to the user, and an in-place wheel upgrade replaces the
+  previous version's aliases instead of keeping them.
+
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
 **Published December 11, 2026.** Get the native installers from
