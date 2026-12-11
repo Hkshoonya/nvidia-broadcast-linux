@@ -477,11 +477,11 @@ export PYTHONNOUSERSITE=1
 # 3. Install exactly one ONNX Runtime variant
 pip install -e ".[cpu]"
 
-# For NVIDIA GPU acceleration on Linux x86_64, choose CUDA instead:
-pip install -e ".[cuda]"
+# For NVIDIA GPU acceleration on Linux x86_64, use this instead:
+python scripts/install_runtime_variant.py --project . --variant cuda --editable --source-venv .venv
 
-# Optional: preserve the OpenAI Whisper compatibility backend:
-pip install -e ".[cpu,meeting]"  # or .[cuda,meeting]
+# Optional: add the OpenAI Whisper compatibility backend to the chosen runtime:
+pip install -e ".[cpu,meeting]"  # use .[cuda,meeting] after the CUDA setup above
 
 # 4. Optional: CuPy-only retry for GPU compositing
 pip install "cupy-cuda12x>=14.1.1,<15" nvidia-cuda-runtime-cu12 nvidia-cuda-nvrtc-cu12
@@ -496,6 +496,10 @@ NVBROADCAST_VCAM_DEVICE_NUM=11 ./scripts/setup_v4l2loopback.sh
 # 6. Run
 python -m nvbroadcast
 ```
+
+The manual CUDA command uses the same runtime setup as the source installer. It
+prepares the virtual environment's cuDNN wheel before checking the CUDA execution
+provider.
 
 The `.[meeting]` compatibility extra retains the guarded `openai-whisper`
 backend on Python versions below 3.14 without selecting an ONNX Runtime owner.
