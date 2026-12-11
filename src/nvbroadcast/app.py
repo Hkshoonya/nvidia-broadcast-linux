@@ -1678,7 +1678,13 @@ class NVBroadcastApp(Adw.Application):
             if self._video_effects.enabled:
                 alpha_u8 = self._video_effects.latest_final_matte_u8(width, height)
 
+            matched = False
             if self._eye_contact.enabled:
+                if landmarker.ready:
+                    # An exact completion can also report no face.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
                 if landmarks is not None:
                     result_frame = self._eye_contact.process_frame(result_frame, landmarks=landmarks)
                 else:
@@ -1686,13 +1692,14 @@ class NVBroadcastApp(Adw.Application):
                         landmarker.detection_status.state if landmarker.ready else "unavailable"
                     )
             if self._relighter.enabled:
-                # Detection overlaps background work. Prefer a completion for
-                # this source frame, including no-face, without blocking.
-                matched, completed = landmarker.completed_for_frame(raw_frame)
-                relight_landmarks = completed if matched else landmarks
-                if relight_landmarks is not None:
+                if landmarker.ready and not matched:
+                    # Detection may finish while Eye Contact is processing.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
+                if landmarks is not None:
                     result_frame = self._relighter.process_frame(
-                        result_frame, alpha_u8, landmarks=relight_landmarks)
+                        result_frame, alpha_u8, landmarks=landmarks)
 
         if self._autoframe.enabled:
             result_frame = self._autoframe.process_frame_array(result_frame, width, height)
