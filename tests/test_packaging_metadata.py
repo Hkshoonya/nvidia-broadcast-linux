@@ -1755,26 +1755,44 @@ printf 'plugin-resolution\n' >> "$NVB_TEST_CALLS"
         ) + "\n"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            commands, venv = root / "commands", root / "install"
+            commands = root / "commands"
             commands.mkdir()
-            (venv / "bin").mkdir(parents=True)
             sdk_python = commands / "python3"
             sdk_python.write_text('#!/bin/sh\necho "Unexpected SDK pip" >&2\nexit 95\n')
             sdk_python.chmod(0o755)
-            fixed_python = venv / "bin" / "python3"
+            wheel = root / "wheel"
+            library = Path("nvidia/cudnn/lib/libcudnn_ops.so.9")
+            (wheel / library.parent).mkdir(parents=True)
+            (wheel / library).write_bytes(b"\x7fELF")
+            info = wheel / "nvidia_cudnn_cu12-9.28.1.4.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text("Name: nvidia-cudnn-cu12\nVersion: 9.28.1.4\n")
+            (info / "RECORD").write_text(f"{library.as_posix()},,\n{info.name}/RECORD,,\n")
+            fixed_python = root / "fixed-python"
             fixed_python.write_text('''#!/bin/sh
-test "$1" = -m && test "$2" = pip || exit 96
+set -e
+if [ "$1" != -m ] || [ "$2" != pip ]; then
+  exec "$NVB_TEST_PYTHON" "$@"
+fi
 printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
+case "$*" in
+  *nvidia-cudnn-cu12*) cp -R "$NVB_TEST_WHEEL/." "$CRAFT_PART_INSTALL/lib/python3/dist-packages/" ;;
+esac
 ''')
             fixed_python.chmod(0o755)
             for arch, owner in (("amd64", "onnxruntime-gpu==1.24.4"),
                                 ("arm64", "onnxruntime==1.24.4")):
                 with self.subTest(arch=arch):
+                    venv = root / f"install-{arch}"
+                    (venv / "bin").mkdir(parents=True)
+                    (venv / "bin" / "python3").symlink_to(fixed_python)
                     calls = root / f"calls-{arch}"
                     result = subprocess.run(["bash", "-e"], input=script,
                         capture_output=True, text=True,
                         env={**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"],
                              "CRAFT_PART_INSTALL": str(venv), "CRAFT_ARCH_BUILD_FOR": arch,
+                             "CRAFT_PART_SRC": str(REPO_ROOT), "NVB_TEST_PYTHON": sys.executable,
+                             "NVB_TEST_WHEEL": str(wheel),
                              "NVB_TEST_CALLS": str(calls)})
                     self.assertEqual(result.returncode, 0, result.stderr)
                     operations = calls.read_text().splitlines()
@@ -1784,6 +1802,10 @@ printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
                     for operation in operations:
                         self.assertIn("--no-deps", operation)
                         self.assertIn(f"--target {venv}/lib/python3/dist-packages", operation)
+                    alias = venv / "lib/python3/dist-packages" / library.with_suffix(".9.28.1")
+                    self.assertEqual(alias.is_symlink(), arch == "amd64")
+                    if arch == "amd64":
+                        self.assertEqual(os.readlink(alias), library.name)
 
     def test_snap_validates_runtime_dependency_closure(self):
         snapcraft = (REPO_ROOT / "snap" / "snapcraft.yaml").read_text()
