@@ -22,6 +22,21 @@ class MicrophoneSelectionTests(unittest.TestCase):
         )
         return window
 
+    @mock.patch("nvbroadcast.ui.window.flatpak_pulse_socket_requires_reopen", side_effect=[True, False])
+    def test_flatpak_restart_instruction_tracks_socket_state(self, requires_reopen):
+        window = self._window([])
+        window._flatpak_pulse_note = None
+        window._refresh_flatpak_pulse_note()
+        requires_reopen.assert_not_called()
+
+        window._flatpak_pulse_note = mock.Mock()
+        window._refresh_flatpak_pulse_note()
+        window._refresh_flatpak_pulse_note()
+
+        self.assertEqual(window._flatpak_pulse_note.set_visible.call_args_list,
+                         [mock.call(True), mock.call(False)])
+        window._app.set_microphone.assert_not_called()
+
     def test_first_visible_microphone_is_persisted_on_first_launch(self):
         mics = [{"name": "Desk Mic", "device": "alsa_input.desk"}]
         window = self._window(mics)
