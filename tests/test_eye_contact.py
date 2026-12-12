@@ -155,6 +155,24 @@ class EyeContactTests(unittest.TestCase):
                 self.assertEqual(corrector.status.corrected_eyes, 0)
         self.assertEqual(active.state, "correcting")
 
+    def test_uniform_eye_colors_do_not_report_correction(self):
+        frame, landmarks = self._scene((0, 5), (0, 5))
+        corrector = EyeContactCorrector()
+        corrector.enabled = True
+        corrector.intensity = 1.0
+        corrector.mode = "gaze_lock"
+        self.assertFalse(np.array_equal(corrector.process_frame(frame, landmarks), frame))
+        self.assertEqual(corrector.status.corrected_eyes, 2)
+
+        frame[:, :, 3] = np.arange(frame.shape[1], dtype=np.uint8)
+        for color in (0, 100):
+            with self.subTest(color=color):
+                frame[:, :, :3] = color
+                output = corrector.process_frame(frame, landmarks)
+                np.testing.assert_array_equal(output, frame)
+                self.assertEqual(corrector.status.state, "adjustment_small")
+                self.assertEqual(corrector.status.corrected_eyes, 0)
+
     def test_status_reset_cannot_be_overwritten_by_an_inflight_frame(self):
         for reset in (lambda c: c.reset_status(),
                       lambda c: setattr(c, "mode", "gaze_lock"),

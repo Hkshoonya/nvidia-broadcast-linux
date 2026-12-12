@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import hashlib
 from importlib import metadata
 import os
 from pathlib import Path
@@ -51,6 +53,62 @@ def prepare_virtualenv_namespaces() -> None:
 CUDNN_DISTRIBUTION = "nvidia-cudnn-cu12"
 
 
+def recorded_cudnn_libraries(distribution: metadata.Distribution) -> dict[Path, tuple[str, str]]:
+    """Read major-version libraries even when an installed file is missing."""
+    major = distribution.version.partition(".")[0]
+    files = {}
+    for row in csv.reader((distribution.read_text("RECORD") or "").splitlines()):
+        if not row:
+            continue
+        path = Path(row[0])
+        if (path.parent.as_posix() != "nvidia/cudnn/lib" or not path.name.startswith("libcudnn")
+                or not path.name.endswith(f".so.{major}")):
+            continue
+        if len(row) != 3 or path in files:
+            raise RuntimeError(f"Invalid wheel RECORD for cuDNN library {path.name}.")
+        files[path] = (row[1], row[2])
+    return files
+
+
+def require_exclusive_cudnn_files(libraries: set[Path], sites: set[Path]) -> None:
+    """Reject cuDNN wheels that record the same files in the private runtime."""
+    for other in metadata.distributions(path=[str(site) for site in sorted(sites)]):
+        name = other.metadata.get("Name", "").lower().replace("_", "-")
+        if name == CUDNN_DISTRIBUTION or not name.startswith("nvidia-cudnn-cu"):
+            continue
+        if libraries.intersection(recorded_cudnn_libraries(other)):
+            raise RuntimeError(
+                f"{CUDNN_DISTRIBUTION} and {name} record the same cuDNN libraries "
+                "in the virtual environment. Recreate the environment and use "
+                "--meeting-backends faster with CUDA, or use the CPU runtime "
+                "with both meeting backends."
+            )
+
+
+def verify_cudnn_library_files(site: Path, libraries: Mapping[Path, tuple[str, str]]) -> None:
+    """Check that the aliases will point to the installed wheel's own bytes."""
+    if not libraries:
+        raise RuntimeError("The selected cuDNN wheel has no recorded libraries.")
+    for path, (recorded_hash, recorded_size) in libraries.items():
+        library = site / path
+        error = f"The cuDNN library {path.name} does not match its wheel RECORD. Recreate the CUDA environment."
+        algorithm, _, expected = recorded_hash.partition("=")
+        if algorithm not in {"sha256", "sha384", "sha512"} or not expected:
+            raise RuntimeError(error)
+        try:
+            if (library.is_symlink() or not library.is_file()
+                    or not library.resolve().is_relative_to(site)
+                    or str(library.stat().st_size) != recorded_size):
+                raise RuntimeError(error)
+            with library.open("rb") as stream:
+                digest = hashlib.file_digest(stream, algorithm).digest()
+        except OSError as exc:
+            raise RuntimeError(error) from exc
+        actual = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+        if actual != expected:
+            raise RuntimeError(error)
+
+
 def prepare_cudnn_wheel() -> None:
     """Make the wheel chosen by the resolver private to this virtualenv."""
     if sys.prefix == sys.base_prefix:
@@ -65,6 +123,7 @@ def prepare_cudnn_wheel() -> None:
     except metadata.PackageNotFoundError as error:
         raise RuntimeError("The CUDA runtime is missing its selected cuDNN wheel.") from error
     if Path(distribution.locate_file("")).resolve() not in sites:
+        require_exclusive_cudnn_files(set(recorded_cudnn_libraries(distribution)), sites)
         # A normal pip install may reuse a wheel inherited from system site-packages.
         # Reinstall only that exact version, leaving the inherited installation alone.
         run_pip(
@@ -76,6 +135,9 @@ def prepare_cudnn_wheel() -> None:
     site = Path(distribution.locate_file("")).resolve()
     if site not in sites:
         raise RuntimeError("The selected cuDNN wheel was not installed privately.")
+    libraries = recorded_cudnn_libraries(distribution)
+    require_exclusive_cudnn_files(set(libraries), {site})
+    verify_cudnn_library_files(site, libraries)
     link_cudnn_versioned_sonames(distribution, site)
 
 

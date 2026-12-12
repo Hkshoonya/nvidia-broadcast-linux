@@ -11,11 +11,17 @@ desktops. Falls back to pw-loopback when pactl is not available.
 """
 
 from collections.abc import Callable
+import errno
+import os
 import shlex
 import shutil
 import signal
+import socket
+import stat
 import subprocess
 import time
+
+from nvbroadcast.core.platform import running_in_flatpak
 
 
 _pw_loopback_process = None
@@ -26,6 +32,26 @@ VIRTUAL_MIC_SINK_NAME = "nvbroadcast_sink"
 VIRTUAL_MIC_SOURCE_NAME = "nvbroadcast_mic"
 VIRTUAL_MIC_DESCRIPTION = "nvbroadcast"
 VIRTUAL_MIC_INPUT_DESCRIPTION = "nvbroadcast input"
+_FLATPAK_PULSE_SOCKET = "/run/flatpak/pulse/native"
+
+
+def flatpak_pulse_socket_requires_reopen() -> bool:
+    """Detect an unlinked, unreachable Pulse socket held by the sandbox mount."""
+    if (os.environ.get("PULSE_SERVER") != f"unix:{_FLATPAK_PULSE_SOCKET}"
+            or not running_in_flatpak()):
+        return False
+    try:
+        bound_socket = os.stat(_FLATPAK_PULSE_SOCKET)
+        # The read-only bind keeps the old inode visible after the host unlinks
+        # it. A linked socket can recover during a normal service restart.
+        if not stat.S_ISSOCK(bound_socket.st_mode) or bound_socket.st_nlink != 0:
+            return False
+        # An unlinked socket can still serve clients until its listener exits.
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+            client.setblocking(False)
+            return client.connect_ex(_FLATPAK_PULSE_SOCKET) == errno.ECONNREFUSED
+    except OSError:
+        return False
 
 
 def _run_pactl(args: list[str]) -> subprocess.CompletedProcess[str]:

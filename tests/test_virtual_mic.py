@@ -1,16 +1,71 @@
+import errno
 import signal
 import os
 from pathlib import Path
 import shutil
+import socket
+import stat
 import subprocess
 import tempfile
 import time
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
 from nvbroadcast.audio import virtual_mic
 
 MASTER = f"master={virtual_mic.VIRTUAL_MIC_SINK_NAME}.monitor"
+
+
+class FlatpakPulseSocketTests(unittest.TestCase):
+    def setUp(self):
+        self.path = "/run/flatpak/pulse/native"
+        self.flatpak = self.enterContext(mock.patch.object(
+            virtual_mic, "running_in_flatpak", return_value=True))
+        self.platform_os = self.enterContext(mock.patch.object(virtual_mic, "os"))
+        self.platform_os.environ = {"PULSE_SERVER": f"unix:{self.path}"}
+        self.platform_os.stat.return_value = SimpleNamespace(st_mode=stat.S_IFSOCK, st_nlink=0)
+        self.client_factory = mock.MagicMock()
+        self.client = self.client_factory.return_value.__enter__.return_value
+        self.enterContext(mock.patch.object(virtual_mic, "socket", SimpleNamespace(
+            socket=self.client_factory, AF_UNIX=socket.AF_UNIX, SOCK_STREAM=socket.SOCK_STREAM)))
+
+    def test_detached_refusing_socket_requires_reopening_flatpak(self):
+        self.client.connect_ex.return_value = errno.ECONNREFUSED
+
+        self.assertTrue(virtual_mic.flatpak_pulse_socket_requires_reopen())
+
+        self.platform_os.stat.assert_called_once_with(self.path)
+        self.client_factory.assert_called_once_with(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.client.setblocking.assert_called_once_with(False)
+        self.client.connect_ex.assert_called_once_with(self.path)
+
+    def test_other_connection_results_do_not_confirm_a_detached_listener(self):
+        for result in (0, errno.EAGAIN, errno.EINPROGRESS, errno.EACCES):
+            with self.subTest(result=result):
+                self.client.connect_ex.return_value = result
+                self.assertFalse(virtual_mic.flatpak_pulse_socket_requires_reopen())
+
+    def test_linked_missing_and_non_socket_paths_do_not_open_a_client(self):
+        for mode, links in ((stat.S_IFSOCK, 1), (stat.S_IFREG, 0)):
+            with self.subTest(mode=mode, links=links):
+                self.platform_os.stat.return_value = SimpleNamespace(st_mode=mode, st_nlink=links)
+                self.assertFalse(virtual_mic.flatpak_pulse_socket_requires_reopen())
+
+        self.platform_os.stat.side_effect = FileNotFoundError
+        self.assertFalse(virtual_mic.flatpak_pulse_socket_requires_reopen())
+        self.client_factory.assert_not_called()
+
+    def test_native_install_and_custom_server_do_not_probe_the_sandbox_path(self):
+        self.flatpak.return_value = False
+        self.assertFalse(virtual_mic.flatpak_pulse_socket_requires_reopen())
+
+        self.flatpak.return_value = True
+        self.platform_os.environ["PULSE_SERVER"] = "unix:/run/user/1000/custom-pulse/native"
+        self.assertFalse(virtual_mic.flatpak_pulse_socket_requires_reopen())
+
+        self.platform_os.stat.assert_not_called()
+        self.client_factory.assert_not_called()
 
 
 class VirtualMicTests(unittest.TestCase):
