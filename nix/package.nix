@@ -90,9 +90,9 @@ let
   };
 
   pythonPackages = python.pkgs.overrideScope (final: previous: {
-    # These cached native extensions share the stock interpreter and NumPy.
-    # Their runtime closures do not carry any of the separately pinned suppliers.
-    inherit (python.pkgs) numpy scipy opencv-contrib-python;
+    # Reuse signed-cache extensions built for this stock interpreter.
+    # SciPy and OpenCV share its NumPy. None carries a separately pinned supplier.
+    inherit (python.pkgs) numpy scipy opencv-contrib-python uvloop;
 
     setuptools = secureSetuptools;
     virtualenv = previous.virtualenv.overridePythonAttrs (old: {
