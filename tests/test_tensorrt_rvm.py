@@ -7,7 +7,12 @@ import numpy as np
 import onnx
 from onnx import TensorProto, helper, numpy_helper
 
-from nvbroadcast.video.effects import _RVMBackend, _prepare_rvm_tensorrt_model
+from nvbroadcast.video.effects import (
+    EdgeRefiner,
+    VideoEffects,
+    _prepare_rvm_tensorrt_model,
+    _RVMBackend,
+)
 
 
 def _tensor_dims(value_info) -> list[int | str]:
@@ -413,6 +418,47 @@ class TensorrtRvmTests(unittest.TestCase):
                 print_mock.assert_called_once()
                 self.assertIn("using CPU inference", print_mock.call_args.args[0])
 
+    def test_reload_prints_cpu_description_when_warmup_changes_provider(self):
+        effects = VideoEffects()
+        effects._last_frame_size = (12, 8)
+        backend = _RVMBackend(0)
+        backend.session = mock.Mock()
+        backend.session.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
+
+        def warmup(*_args):
+            backend.session.get_providers.return_value = ["CPUExecutionProvider"]
+            backend._sync_runtime_provider_state()
+
+        with (
+            mock.patch.object(effects, "_build_backend", return_value=(backend, "RVM loaded on GPU")),
+            mock.patch.object(backend, "infer", side_effect=warmup),
+            mock.patch(
+                "nvbroadcast.video.effects.threading.Thread",
+                side_effect=lambda target, daemon: mock.Mock(start=target),
+            ),
+            mock.patch("builtins.print") as print_mock,
+        ):
+            effects._schedule_engine_reload(False, 720)
+
+        self.assertIs(effects._backend, backend)
+        self.assertIn("RVM loaded on CPU", print_mock.call_args.args[0])
+        self.assertIn("CPU fallback", print_mock.call_args.args[0])
+
+    def test_edge_refiner_reports_the_provider_used_at_startup(self):
+        cpu_session = mock.Mock()
+        cpu_session.get_providers.return_value = ["CPUExecutionProvider"]
+
+        with (
+            mock.patch("nvbroadcast.video.effects._download_model", return_value=Path("/tmp/base.onnx")),
+            mock.patch("nvbroadcast.video.effects._create_session", return_value=cpu_session),
+            mock.patch("builtins.print") as print_mock,
+        ):
+            EdgeRefiner(0).initialize()
+
+        print_mock.assert_called_once()
+        self.assertIn("Edge refiner initialized", print_mock.call_args.args[0])
+        self.assertIn("CPU fallback", print_mock.call_args.args[0])
+
     def test_infer_tensorrt_error_reports_cpu_replacement_provider(self):
         backend = _RVMBackend(1)
         backend._active_trt = True
@@ -590,6 +636,7 @@ class TensorrtRvmTests(unittest.TestCase):
         backend = _RVMBackend(1)
         original_session = mock.Mock()
         cpu_session = mock.Mock()
+        cpu_session.get_providers.return_value = ["CPUExecutionProvider"]
         backend.session = original_session
         backend._base_model_path = Path("/tmp/base.onnx")
         create_session.side_effect = [
@@ -630,7 +677,8 @@ class TensorrtRvmTests(unittest.TestCase):
             call.args[0] for call in print_mock.call_args_list if "inference" in call.args[0]
         ]
         self.assertEqual(inference_logs, [
-            "[NV Broadcast] CUDA session recovery failed; using CPU inference: CUDA error"
+            "[NV Broadcast] CUDA recovery is using CPU inference "
+            "after the original runtime failure (CUDA error)"
         ])
 
     def test_cpu_only_backend_never_recovers_allocation_failure_on_cuda(self):

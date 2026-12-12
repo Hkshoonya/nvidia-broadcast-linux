@@ -734,11 +734,14 @@ class _RVMBackend:
         self._r4 = np.zeros((1, 1, 1, 1), dtype=np.float32)
         self._inference_gamma = None
         self._trt_seed_shape = None
+        return self._session_description()
+
+    def _session_description(self) -> str:
         device = _get_device_name(self.session, self._gpu_index)
-        msg = f"RVM loaded on {device} | {preset['label']}"
-        if cpu_fallback:
+        msg = f"RVM loaded on {device} | {QUALITY_PRESETS[self._quality]['label']}"
+        if not self._cpu_only and self.session.get_providers() == ["CPUExecutionProvider"]:
             msg += " [CPU fallback; select GPU mode to retry]"
-        elif self._trt_requested:
+        elif self._trt_requested and not self._trt_disabled and not self._active_trt:
             msg += " [TensorRT build on first frame]"
         return msg
 
@@ -866,7 +869,7 @@ class _RVMBackend:
         try:
             self._release_active_session()
             self.reset_state()
-            cuda_recovery_error = ""
+            fallback_reason = f"the original runtime failure ({exc})"
             try:
                 self.session = _create_session(
                     self._base_model_path,
@@ -874,30 +877,30 @@ class _RVMBackend:
                     use_tensorrt=False,
                 )
             except Exception as cuda_error:
-                cuda_recovery_error = str(cuda_error)
+                fallback_reason = f"a CUDA recreation error ({cuda_error})"
                 self.session = _create_session(
                     self._base_model_path,
                     self._gpu_index,
                     cpu_only=True,
                 )
-                using_cpu = True
-            else:
-                using_cpu = self.session.get_providers()[:1] == ["CPUExecutionProvider"]
+            active = self.session.get_providers()[0]
+            using_cpu = active == "CPUExecutionProvider"
             self._active_trt = False
             self._trt_disabled = using_cpu
             self._trt_session_shape = None
             if not self._cuda_recovery_logged:
                 if using_cpu:
                     print(
-                        "[NV Broadcast] CUDA session recovery failed; "
-                        f"using CPU inference: {cuda_recovery_error or exc}",
+                        "[NV Broadcast] CUDA recovery is using CPU inference "
+                        f"after {fallback_reason}",
                         flush=True,
                     )
                     self._cpu_fallback_reported = True
                 else:
+                    provider = "CUDA" if active == "CUDAExecutionProvider" else active
                     print(
-                        "[NV Broadcast] Recreated CUDA inference session "
-                        f"after runtime failure: {exc}",
+                        f"[NV Broadcast] Recreated {provider} inference session "
+                        f"after runtime failure ({exc})",
                         flush=True,
                     )
                 self._cuda_recovery_logged = True
@@ -1502,10 +1505,10 @@ class EdgeRefiner:
             if self._initialized:
                 return
             self._backend = _RVMBackend(self._gpu_index)
-            self._backend.load(quality)  # Same model as main (resnet50 for quality)
+            description = self._backend.load(quality)  # Same model as main (resnet50 for quality)
             self._backend._MAX_INFER_HEIGHT = 720  # Always full resolution
             self._initialized = True
-            print(f"[NV Broadcast] Edge refiner initialized (720p {quality})")
+            print(f"[NV Broadcast] Edge refiner initialized (720p {quality}) | {description}")
 
     def refine(self, frame: np.ndarray, coarse_alpha: np.ndarray,
                width: int, height: int) -> np.ndarray:
@@ -2349,6 +2352,8 @@ class VideoEffects:
                             backend.infer(warm_frame, warm_frame.shape[1], warm_frame.shape[0])
                         except Exception as warm_error:
                             raise RuntimeError(f"backend warmup failed: {warm_error}") from warm_error
+                        if isinstance(backend, _RVMBackend):
+                            msg = backend._session_description()
 
                     with self._lock:
                         if generation != self._engine_reload_generation:
