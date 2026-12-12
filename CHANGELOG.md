@@ -2,7 +2,48 @@
 
 ## Unreleased
 
-Changes accepted after the v1.5.5 release freeze will be recorded here.
+- **Improve Linux virtual microphone playback.** Shorten the playback queue,
+  retire stalled writers during shutdown, and show readable PulseAudio device
+  names. After a recoverable audio-server restart, recreate the virtual
+  microphone and wait for the selected input. Flatpak explains when restoring
+  audio requires fully quitting and reopening Broadcast.
+  ([#226](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/226),
+  [#227](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/227),
+  [#231](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/231),
+  [#233](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/233),
+  [#238](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/238))
+- **Keep usable cameras visible and frozen video in recordings.** Keep valid
+  Linux camera entries when V4L2 lists them before failing to open its default
+  device. Active recordings continue to include the displayed frame while
+  Pause View is on.
+  ([#240](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/240),
+  [#228](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/228))
+- **Improve live background changes and Eye Contact.** When switching background
+  modes, let the old inference worker finish before starting inline inference.
+  Eye Contact uses the current frame's landmarks when ready and reports a
+  correction when it changes the output pixels.
+  ([#236](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/236),
+  [#237](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/237))
+- **Prepare and verify cuDNN libraries during setup.** Source and native CUDA
+  runtimes and AMD64 Snap builds prepare versioned cuDNN library names. Managed
+  setup checks that the wheel files match their recorded contents and rejects
+  conflicting ownership before activating the runtime. The manual CUDA setup
+  instructions use the verified installer.
+  ([#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222),
+  [#239](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/239),
+  [#241](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/241),
+  [#242](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/242))
+- **Clarify CPU fallback and allow CPU thread tuning.** Background segmentation
+  reports when it is using CPU inference after a GPU fallback. Set
+  `NVBROADCAST_CPU_THREADS` to cap CPU video inference threads.
+  ([#243](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/243),
+  [#217](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/217))
+- **Recover from failed Linux runtime setup.** DEB and RPM upgrades restore a
+  previous runtime when new provisioning fails. Fedora source installation
+  shows the experimental Python 3.15 CPU setup guidance when it finds Python
+  3.15 but the supported interpreters lack desktop bindings.
+  ([#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
+  [#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225))
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
