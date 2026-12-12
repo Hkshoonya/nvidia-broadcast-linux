@@ -659,6 +659,7 @@ class _RVMBackend:
         self._trt_fallback_logged = False
         self._reset_retry_logged = False
         self._runtime_demote_logged = False
+        self._cpu_fallback_reported = False
         self._cuda_recovery_logged = False
         # IOBinding state: device-resident recurrent tensors + alpha buffer.
         # Invalidated on every reset/session swap; the numpy _r1.._r4 mirrors
@@ -721,6 +722,7 @@ class _RVMBackend:
 
         cpu_fallback = not self._cpu_only and self.session.get_providers() == ["CPUExecutionProvider"]
         self._trt_disabled = cpu_fallback
+        self._cpu_fallback_reported = cpu_fallback
 
         active = self.session.get_providers()[0]
         self._active_trt = "TensorrtExecutionProvider" in active
@@ -732,11 +734,14 @@ class _RVMBackend:
         self._r4 = np.zeros((1, 1, 1, 1), dtype=np.float32)
         self._inference_gamma = None
         self._trt_seed_shape = None
+        return self._session_description()
+
+    def _session_description(self) -> str:
         device = _get_device_name(self.session, self._gpu_index)
-        msg = f"RVM loaded on {device} | {preset['label']}"
-        if cpu_fallback:
+        msg = f"RVM loaded on {device} | {QUALITY_PRESETS[self._quality]['label']}"
+        if not self._cpu_only and self.session.get_providers() == ["CPUExecutionProvider"]:
             msg += " [CPU fallback; select GPU mode to retry]"
-        elif self._trt_requested:
+        elif self._trt_requested and not self._trt_disabled and not self._active_trt:
             msg += " [TensorRT build on first frame]"
         return msg
 
@@ -757,7 +762,8 @@ class _RVMBackend:
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
-        if not self._trt_fallback_logged:
+        if (not self._trt_fallback_logged
+                and self.session.get_providers()[:1] == ["CUDAExecutionProvider"]):
             print("[NV Broadcast] TensorRT runtime failed during inference - falling back to CUDA", flush=True)
             self._trt_fallback_logged = True
 
@@ -766,6 +772,7 @@ class _RVMBackend:
         self._trt_requested = bool(enabled) and not self._cpu_only
         self._trt_disabled = not self._trt_requested
         self._runtime_demote_logged = False
+        self._cpu_fallback_reported = False
         self._cuda_recovery_logged = False
         self._invalidate_iobinding()
         if self._cpu_only:
@@ -786,22 +793,27 @@ class _RVMBackend:
         self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
 
     def _sync_runtime_provider_state(self) -> None:
-        """Keep local TRT flags aligned with the session's active provider order."""
+        """Report provider fallback and keep TensorRT flags aligned with the session."""
         if self.session is None:
             return
         providers = self.session.get_providers()
         if not providers:
             return
         active = providers[0]
-        if "TensorrtExecutionProvider" in active:
+        if active == "TensorrtExecutionProvider":
             return
+        using_cpu = active == "CPUExecutionProvider"
+        if using_cpu and not self._cpu_only and not self._cpu_fallback_reported:
+            print("[NV Broadcast] RVM is using CPU inference after GPU fallback", flush=True)
+            self._cpu_fallback_reported = True
         if not self._active_trt:
             return
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
-        if not self._runtime_demote_logged:
-            print("[NV Broadcast] TensorRT session demoted to CUDA at runtime", flush=True)
+        if not using_cpu and not self._runtime_demote_logged:
+            provider = "CUDA" if active == "CUDAExecutionProvider" else active
+            print(f"[NV Broadcast] TensorRT session demoted to {provider} at runtime", flush=True)
             self._runtime_demote_logged = True
 
     @staticmethod
@@ -857,8 +869,7 @@ class _RVMBackend:
         try:
             self._release_active_session()
             self.reset_state()
-            using_cpu = False
-            cuda_recovery_error = ""
+            fallback_reason = f"the original runtime failure ({exc})"
             try:
                 self.session = _create_session(
                     self._base_model_path,
@@ -866,27 +877,30 @@ class _RVMBackend:
                     use_tensorrt=False,
                 )
             except Exception as cuda_error:
-                cuda_recovery_error = str(cuda_error)
+                fallback_reason = f"a CUDA recreation error ({cuda_error})"
                 self.session = _create_session(
                     self._base_model_path,
                     self._gpu_index,
                     cpu_only=True,
                 )
-                using_cpu = True
+            active = self.session.get_providers()[0]
+            using_cpu = active == "CPUExecutionProvider"
             self._active_trt = False
             self._trt_disabled = using_cpu
             self._trt_session_shape = None
             if not self._cuda_recovery_logged:
                 if using_cpu:
                     print(
-                        "[NV Broadcast] CUDA session recovery failed; "
-                        f"using CPU inference: {cuda_recovery_error}",
+                        "[NV Broadcast] CUDA recovery is using CPU inference "
+                        f"after {fallback_reason}",
                         flush=True,
                     )
+                    self._cpu_fallback_reported = True
                 else:
+                    provider = "CUDA" if active == "CUDAExecutionProvider" else active
                     print(
-                        "[NV Broadcast] Recreated CUDA inference session "
-                        f"after runtime failure: {exc}",
+                        f"[NV Broadcast] Recreated {provider} inference session "
+                        f"after runtime failure ({exc})",
                         flush=True,
                     )
                 self._cuda_recovery_logged = True
@@ -1052,7 +1066,6 @@ class _RVMBackend:
                 inputs['r3i'] = self._r3
                 inputs['r4i'] = self._r4
             outputs = self.session.run(output_names, inputs)
-            self._sync_runtime_provider_state()
         except Exception as exc:
             if self._active_trt:
                 self._fallback_to_cuda()
@@ -1061,7 +1074,6 @@ class _RVMBackend:
                 inputs['r3i'] = self._r3
                 inputs['r4i'] = self._r4
                 outputs = self.session.run(output_names, inputs)
-                self._sync_runtime_provider_state()
             else:
                 # Shape mismatch from resolution change — reset and retry
                 if self._is_shape_transition_error(exc):
@@ -1084,6 +1096,7 @@ class _RVMBackend:
                 else:
                     raise
 
+        self._sync_runtime_provider_state()
         alpha = outputs[0][0, 0]
         self._r1, self._r2 = outputs[1], outputs[2]
         self._r3, self._r4 = outputs[3], outputs[4]
@@ -1492,10 +1505,10 @@ class EdgeRefiner:
             if self._initialized:
                 return
             self._backend = _RVMBackend(self._gpu_index)
-            self._backend.load(quality)  # Same model as main (resnet50 for quality)
+            description = self._backend.load(quality)  # Same model as main (resnet50 for quality)
             self._backend._MAX_INFER_HEIGHT = 720  # Always full resolution
             self._initialized = True
-            print(f"[NV Broadcast] Edge refiner initialized (720p {quality})")
+            print(f"[NV Broadcast] Edge refiner initialized (720p {quality}) | {description}")
 
     def refine(self, frame: np.ndarray, coarse_alpha: np.ndarray,
                width: int, height: int) -> np.ndarray:
@@ -2339,6 +2352,8 @@ class VideoEffects:
                             backend.infer(warm_frame, warm_frame.shape[1], warm_frame.shape[0])
                         except Exception as warm_error:
                             raise RuntimeError(f"backend warmup failed: {warm_error}") from warm_error
+                        if isinstance(backend, _RVMBackend):
+                            msg = backend._session_description()
 
                     with self._lock:
                         if generation != self._engine_reload_generation:
