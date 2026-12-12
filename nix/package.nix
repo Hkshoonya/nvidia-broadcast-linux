@@ -54,21 +54,7 @@ let
     "pythonOnHostForHost"
     "pythonOnTargetForTarget"
   ];
-  python = (python313Packages.python.override {
-    self = python;
-    sourceVersion = { major = "3"; minor = "13"; patch = "18"; suffix = ""; };
-    inherit (qualification.python) hash;
-    # Pinned Nixpkgs propagates scalar hash but drops attrset sourceVersion
-    # when deriving default splices. In this native-only package all aliases
-    # must select this same interpreter, including its exact source identity.
-    __splices = lib.genAttrs spliceNames (_: python);
-  }).overrideAttrs (old: {
-    patches =
-      let isMimetypesPatch = patch: builtins.baseNameOf (toString patch) == "mimetypes.patch";
-      in assert lib.assertMsg (builtins.length (builtins.filter isMimetypesPatch old.patches) == 1)
-        "Expected exactly one Nixpkgs mimetypes patch to port";
-      map (patch: if isMimetypesPatch patch then ./mimetypes-3.13.18.patch else patch) old.patches;
-  });
+  python = python313Packages.python;
   pinnedSource = name: fetchurl {
     inherit (securityInputs.${name}) url hash;
   };
@@ -104,6 +90,10 @@ let
   };
 
   pythonPackages = python.pkgs.overrideScope (final: previous: {
+    # These cached native extensions share the stock interpreter and NumPy.
+    # Their runtime closures do not carry any of the separately pinned suppliers.
+    inherit (python.pkgs) numpy scipy opencv-contrib-python;
+
     setuptools = secureSetuptools;
     virtualenv = previous.virtualenv.overridePythonAttrs (old: {
       inherit (qualification.buildTools.virtualenv) version;
@@ -364,21 +354,30 @@ let
     };
   };
 
-  onnxruntime = pythonPackages.onnxruntime.overridePythonAttrs (oldAttrs: rec {
+  onnxruntime = pythonPackages.buildPythonPackage rec {
+    pname = "onnxruntime";
     version = "1.24.4";
+    format = "wheel";
+
     src = fetchurl {
       url = "https://files.pythonhosted.org/packages/7f/72/105ec27a78c5aa0154a7c0cd8c41c19a97799c3b12fc30392928997e3be3/onnxruntime-${version}-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl";
       hash = "sha256-4wyXK8AuBykRqrtokUU+xzeVOGwK8rdhtlREuKTEdF8=";
     };
-    unpackPhase = ''
-      mkdir dist
-      cp "$src" "dist/onnxruntime-${version}-cp313-cp313-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
-    '';
-    meta = oldAttrs.meta // {
+
+    # The PyPI CPU wheel contains its own ONNX Runtime libraries.
+    nativeBuildInputs = [ autoPatchelfHook ];
+    buildInputs = [ stdenv.cc.cc.lib ];
+    dependencies = with pythonPackages; [ flatbuffers numpy packaging protobuf6 sympy ];
+    pythonImportsCheck = [ "onnxruntime" ];
+
+    meta = {
+      description = "ONNX Runtime CPU inference";
+      homepage = "https://onnxruntime.ai/";
+      license = lib.licenses.mit;
       sourceProvenance = with lib.sourceTypes; [ binaryNativeCode ];
       platforms = [ "x86_64-linux" ];
     };
-  });
+  };
 
   onnxPythonPackages = pythonPackages.overrideScope (_final: previous: {
     protobuf = previous.protobuf6;

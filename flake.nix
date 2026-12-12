@@ -1,7 +1,7 @@
 {
   description = "NV Broadcast for Linux";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/0bb2eedc20e4739f29e8045034f2828ad7054f8f";
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/66c57d8321982360dbdfea29dc7815778ae28b97";
 
   outputs =
     { self, nixpkgs }:

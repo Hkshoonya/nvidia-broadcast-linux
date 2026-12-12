@@ -51,7 +51,7 @@
       "metadata": "https://pypi.org/pypi/setuptools/84.1.0/json"
     }
   },
-  "nixpkgsRevision": "0bb2eedc20e4739f29e8045034f2828ad7054f8f",
+  "nixpkgsRevision": "66c57d8321982360dbdfea29dc7815778ae28b97",
   "python": {
     "version": "3.13.18",
     "url": "https://www.python.org/ftp/python/3.13.18/Python-3.13.18.tar.xz",

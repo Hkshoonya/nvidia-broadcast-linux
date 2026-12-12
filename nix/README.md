@@ -5,18 +5,20 @@ meeting transcription remain outside its closure. The in-app installer cannot
 modify the Nix-owned runtime. No real NixOS camera/microphone/virtual-device
 acceptance is implied by evaluation or a generated-data build check.
 
-The source refresh pins current Nixpkgs and the official PSF CPython 3.13.18
-source, plus exact canonical PyPI inputs for Pillow, certifi, filelock, charset-normalizer,
-urllib3 and Setuptools. `security-inputs.json` records source URLs and hashes. Current
-application requirement bounds are preserved; the old AV relaxation and obsolete
-OpenCV removal are absent. The OpenCV contrib metadata/provider must pass the
-actual CPU dependency-closure check. Nixpkgs-native patches and the new Python
-microrelease remain subject to an actual hermetic build, not static assertions.
-Native build/host/target interpreter aliases explicitly share the selected
-CPython source. Before compilation, actual Nix evaluation records all six
-interpreter source versions, final URLs and normalized hashes, and requires each
-to match the reviewed PSF input. Build, host and target must be the same native
-x86_64-linux platform; cross-compilation is unsupported.
+The flake pins the NixOS 26.11 channel snapshot that provides the reviewed
+official PSF CPython 3.13.18 source. The recipe can use the signed copy of the
+stock interpreter and reuses the compatible NumPy, SciPy, and OpenCV outputs
+with one NumPy supplier. `security-inputs.json` records exact inputs for Pillow,
+certifi, filelock, charset-normalizer, urllib3, and Setuptools. The PyPI ONNX
+Runtime 1.24.4 CPU wheel keeps its bundled shared libraries and uses the wheel's
+declared Python dependencies. The native Nixpkgs ONNX Runtime build is
+unnecessary for that wheel. The application dependency and CPU runtime checks
+still verify the finished closure.
+
+Before compilation, Nix evaluates all six native interpreter source identities.
+Each version, final URL, and normalized hash must match the reviewed PSF source.
+The build, host, and target platform must all be native x86_64 Linux.
+
 The full baseline also exposed virtualenv 21.6.1's declared `filelock<4`
 requirement conflicting with the application's required filelock 4.2.1. The
 local candidate selects virtualenv 21.15.14 and python-discovery 1.9.10 from
@@ -39,10 +41,10 @@ wheel and test source identities and their direct dependency versions. It
 rejects stale inputs and incompatible dependency selections. The full hosted
 check still needs to exercise installation, upstream tests and the finished
 application runtime.
-The one Nix mimetypes patch is ported to the exact 3.13.18 source, preserving its
-upstream Windows security branch while using the declared Nix mailcap database
-on Linux. A finished-interpreter check requires that sole database and a real
-MIME lookup. Other interpreter patches are retained.
+The selected Nixpkgs release carries the MIME-types patch for CPython 3.13.18.
+It keeps the upstream Windows security branch and uses a single Nix mailcap
+database on Linux. The finished-interpreter check verifies the database path
+and performs a MIME lookup.
 
 Run `python3 nix/source_files.py` after staging intended source changes. The
 manifest covers Git-tracked application/test/documentation inputs and excludes

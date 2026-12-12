@@ -23,7 +23,7 @@ on:
         default: qualify
         options: [qualify, prepare-lock]
       profile:
-        description: Full rebuild is a finite opt-in for an uncached patched Python closure.
+        description: Full rebuild is a finite opt-in when the signed cache lacks part of the runtime closure.
         type: choice
         required: true
         default: standard
