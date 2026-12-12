@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Changes accepted after the v1.5.6 release freeze will be recorded here.
+
+## v1.5.6 - Audio, Camera, and Runtime Recovery
+
+**Release preparation.** The candidate scope and verification are tracked in
+the [v1.5.6 release notes](docs/RELEASE_NOTES_1.5.6.md).
+[v1.5.5](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.5)
+is the current public release.
+
 - **Improve Linux virtual microphone playback.** Shorten the playback queue,
   retire stalled writers during shutdown, and show readable PulseAudio device
   names. After a recoverable audio-server restart, recreate the virtual

@@ -1,7 +1,7 @@
 name: nvbroadcast
 title: NV Broadcast
 base: core24
-version: '1.5.5'
+version: '1.5.6'
 summary: AI virtual camera with background effects and noise removal for Linux
 description: |
   NV Broadcast is an AI-powered virtual camera and voice enhancement app for
@@ -9,15 +9,19 @@ description: |
   eye contact correction, face relighting, video enhancement, recording, and
   local meeting transcription into one app.
 
-  What's new in v1.5.5:
-  - Keeps processing-mode controls responsive while GPU checks run, including
-    first-run setup, retries, and automatic startup.
-  - Contains face-model initialization failures so the affected optional
-    effect can stay unavailable without stopping the app.
-  - Shows Eye Contact tracking and correction status while preserving its
-    existing gaze, blink, and occlusion limits.
+  What's new in v1.5.6
+  - Reduces playback backlog for the virtual microphone, shows readable input
+    names, and restores the selected input after recoverable audio restarts.
+  - Keeps usable cameras visible when Linux camera enumeration reports a
+    default-device error.
+  - Keeps the displayed frame in recordings while Pause View is active.
+  - Uses current Eye Contact landmarks when ready and reports visible correction.
+  - Prepares versioned cuDNN libraries on amd64 and reports CPU fallback
+    during background segmentation.
 
   Recent reliability improvements:
+  - Keeps processing controls responsive during GPU checks and contains
+    optional face-model initialization failures.
   - Keeps Camera, Audio, and preview controls usable in small windows.
   - Preserves video and microphone audio in MP4 recordings, including when
     effects are disabled or changed during capture.
