@@ -244,6 +244,9 @@ class TensorrtRvmTests(unittest.TestCase):
         create_session.assert_called_once_with(
             base_model, 1, use_tensorrt=False, cpu_only=True
         )
+        with mock.patch("builtins.print") as print_mock:
+            backend._sync_runtime_provider_state()
+        print_mock.assert_not_called()
 
     def test_startup_cuda_allocation_failure_loads_cpu_and_defers_gpu_retry(self):
         for use_trt in (False, True):
@@ -265,6 +268,9 @@ class TensorrtRvmTests(unittest.TestCase):
                 with mock.patch("nvbroadcast.video.effects._create_session") as retry:
                     backend._ensure_trt_state(np.zeros((1, 3, 4, 4), dtype=np.float32), 4, 4)
                 retry.assert_not_called()
+                with mock.patch("builtins.print") as print_mock:
+                    backend._sync_runtime_provider_state()
+                print_mock.assert_not_called()
 
     def test_startup_does_not_retry_cpu_or_invalid_model_errors(self):
         for cpu_only, error in [(True, "BFCArena::AllocateRawInternal"), (False, "Invalid model graph")]:
@@ -383,7 +389,57 @@ class TensorrtRvmTests(unittest.TestCase):
         self.assertFalse(backend._active_trt)
         self.assertTrue(backend._trt_disabled)
         self.assertIsNone(backend._trt_session_shape)
-        print_mock.assert_called_once()
+        print_mock.assert_called_once_with(
+            "[NV Broadcast] TensorRT session demoted to CUDA at runtime", flush=True
+        )
+
+    def test_sync_runtime_provider_state_reports_cpu_fallback_once(self):
+        for active_trt in (False, True):
+            with self.subTest(active_trt=active_trt):
+                backend = _RVMBackend(1)
+                backend._active_trt = active_trt
+                backend._trt_session_shape = (640, 480) if active_trt else None
+                backend.session = mock.Mock()
+                backend.session.get_providers.return_value = ["CPUExecutionProvider"]
+
+                with mock.patch("builtins.print") as print_mock:
+                    backend._sync_runtime_provider_state()
+                    backend._sync_runtime_provider_state()
+
+                self.assertFalse(backend._active_trt)
+                self.assertIsNone(backend._trt_session_shape)
+                if active_trt:
+                    self.assertTrue(backend._trt_disabled)
+                print_mock.assert_called_once()
+                self.assertIn("using CPU inference", print_mock.call_args.args[0])
+
+    def test_infer_tensorrt_error_reports_cpu_replacement_provider(self):
+        backend = _RVMBackend(1)
+        backend._active_trt = True
+        backend._base_model_path = Path("/tmp/base.onnx")
+        trt_session = mock.Mock()
+        trt_session.run.side_effect = RuntimeError("TensorRT inference failed")
+        backend.session = trt_session
+        cpu_session = mock.Mock()
+        cpu_session.get_providers.return_value = ["CPUExecutionProvider"]
+        cpu_session.run.return_value = [
+            np.zeros((1, 1, 8, 12), dtype=np.float32),
+            *[np.zeros((1, 1, 1, 1), dtype=np.float32) for _ in range(4)],
+        ]
+
+        with mock.patch("nvbroadcast.video.effects._create_session", return_value=cpu_session), \
+             mock.patch("nvbroadcast.video.effects._release_session"), \
+             mock.patch("builtins.print") as print_mock:
+            alpha = backend.infer(np.zeros((8, 12, 4), dtype=np.uint8), 12, 8)
+
+        self.assertEqual(alpha.shape, (8, 12))
+        self.assertIs(backend.session, cpu_session)
+        inference_logs = [
+            call.args[0] for call in print_mock.call_args_list if "inference" in call.args[0]
+        ]
+        self.assertEqual(
+            inference_logs, ["[NV Broadcast] RVM is using CPU inference after GPU fallback"]
+        )
 
     def test_expand_broadcast_error_is_treated_as_shape_transition(self):
         backend = _RVMBackend(1)
@@ -480,6 +536,7 @@ class TensorrtRvmTests(unittest.TestCase):
         backend = _RVMBackend(1)
         original_session = mock.Mock()
         rebuilt_session = mock.Mock()
+        rebuilt_session.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
         outputs = [
             np.zeros((1, 1, 360, 640), dtype=np.float32),
             np.zeros((1, 16, 68, 120), dtype=np.float32),
@@ -556,6 +613,26 @@ class TensorrtRvmTests(unittest.TestCase):
         )
         release_session.assert_called_once_with(original_session)
 
+    def test_cuda_recovery_reports_cpu_when_ort_returns_cpu_without_raising(self):
+        backend = _RVMBackend(1)
+        backend._base_model_path = Path("/tmp/base.onnx")
+        cpu_session = mock.Mock()
+        cpu_session.get_providers.return_value = ["CPUExecutionProvider"]
+
+        with mock.patch("nvbroadcast.video.effects._create_session", return_value=cpu_session), \
+             mock.patch("builtins.print") as print_mock:
+            self.assertTrue(backend._recover_cuda_session(RuntimeError("CUDA error")))
+            backend._sync_runtime_provider_state()
+
+        self.assertIs(backend.session, cpu_session)
+        self.assertTrue(backend._trt_disabled)
+        inference_logs = [
+            call.args[0] for call in print_mock.call_args_list if "inference" in call.args[0]
+        ]
+        self.assertEqual(inference_logs, [
+            "[NV Broadcast] CUDA session recovery failed; using CPU inference: CUDA error"
+        ])
+
     def test_cpu_only_backend_never_recovers_allocation_failure_on_cuda(self):
         backend = _RVMBackend(1)
         backend._cpu_only = True
@@ -584,6 +661,7 @@ class TensorrtRvmTests(unittest.TestCase):
             np.zeros((1, 128, 9, 15), dtype=np.float32),
         ]
         backend.session = mock.Mock()
+        backend.session.get_providers.return_value = ["CUDAExecutionProvider", "CPUExecutionProvider"]
         backend.session.run.side_effect = [
             RuntimeError("Got invalid dimensions for input: r1i"),
             outputs,

@@ -659,6 +659,7 @@ class _RVMBackend:
         self._trt_fallback_logged = False
         self._reset_retry_logged = False
         self._runtime_demote_logged = False
+        self._cpu_fallback_reported = False
         self._cuda_recovery_logged = False
         # IOBinding state: device-resident recurrent tensors + alpha buffer.
         # Invalidated on every reset/session swap; the numpy _r1.._r4 mirrors
@@ -721,6 +722,7 @@ class _RVMBackend:
 
         cpu_fallback = not self._cpu_only and self.session.get_providers() == ["CPUExecutionProvider"]
         self._trt_disabled = cpu_fallback
+        self._cpu_fallback_reported = cpu_fallback
 
         active = self.session.get_providers()[0]
         self._active_trt = "TensorrtExecutionProvider" in active
@@ -757,7 +759,8 @@ class _RVMBackend:
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
-        if not self._trt_fallback_logged:
+        if (not self._trt_fallback_logged
+                and self.session.get_providers()[:1] == ["CUDAExecutionProvider"]):
             print("[NV Broadcast] TensorRT runtime failed during inference - falling back to CUDA", flush=True)
             self._trt_fallback_logged = True
 
@@ -766,6 +769,7 @@ class _RVMBackend:
         self._trt_requested = bool(enabled) and not self._cpu_only
         self._trt_disabled = not self._trt_requested
         self._runtime_demote_logged = False
+        self._cpu_fallback_reported = False
         self._cuda_recovery_logged = False
         self._invalidate_iobinding()
         if self._cpu_only:
@@ -786,22 +790,27 @@ class _RVMBackend:
         self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
 
     def _sync_runtime_provider_state(self) -> None:
-        """Keep local TRT flags aligned with the session's active provider order."""
+        """Report provider fallback and keep TensorRT flags aligned with the session."""
         if self.session is None:
             return
         providers = self.session.get_providers()
         if not providers:
             return
         active = providers[0]
-        if "TensorrtExecutionProvider" in active:
+        if active == "TensorrtExecutionProvider":
             return
+        using_cpu = active == "CPUExecutionProvider"
+        if using_cpu and not self._cpu_only and not self._cpu_fallback_reported:
+            print("[NV Broadcast] RVM is using CPU inference after GPU fallback", flush=True)
+            self._cpu_fallback_reported = True
         if not self._active_trt:
             return
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
-        if not self._runtime_demote_logged:
-            print("[NV Broadcast] TensorRT session demoted to CUDA at runtime", flush=True)
+        if not using_cpu and not self._runtime_demote_logged:
+            provider = "CUDA" if active == "CUDAExecutionProvider" else active
+            print(f"[NV Broadcast] TensorRT session demoted to {provider} at runtime", flush=True)
             self._runtime_demote_logged = True
 
     @staticmethod
@@ -857,7 +866,6 @@ class _RVMBackend:
         try:
             self._release_active_session()
             self.reset_state()
-            using_cpu = False
             cuda_recovery_error = ""
             try:
                 self.session = _create_session(
@@ -873,6 +881,8 @@ class _RVMBackend:
                     cpu_only=True,
                 )
                 using_cpu = True
+            else:
+                using_cpu = self.session.get_providers()[:1] == ["CPUExecutionProvider"]
             self._active_trt = False
             self._trt_disabled = using_cpu
             self._trt_session_shape = None
@@ -880,9 +890,10 @@ class _RVMBackend:
                 if using_cpu:
                     print(
                         "[NV Broadcast] CUDA session recovery failed; "
-                        f"using CPU inference: {cuda_recovery_error}",
+                        f"using CPU inference: {cuda_recovery_error or exc}",
                         flush=True,
                     )
+                    self._cpu_fallback_reported = True
                 else:
                     print(
                         "[NV Broadcast] Recreated CUDA inference session "
@@ -1052,7 +1063,6 @@ class _RVMBackend:
                 inputs['r3i'] = self._r3
                 inputs['r4i'] = self._r4
             outputs = self.session.run(output_names, inputs)
-            self._sync_runtime_provider_state()
         except Exception as exc:
             if self._active_trt:
                 self._fallback_to_cuda()
@@ -1061,7 +1071,6 @@ class _RVMBackend:
                 inputs['r3i'] = self._r3
                 inputs['r4i'] = self._r4
                 outputs = self.session.run(output_names, inputs)
-                self._sync_runtime_provider_state()
             else:
                 # Shape mismatch from resolution change — reset and retry
                 if self._is_shape_transition_error(exc):
@@ -1084,6 +1093,7 @@ class _RVMBackend:
                 else:
                     raise
 
+        self._sync_runtime_provider_state()
         alpha = outputs[0][0, 0]
         self._r1, self._r2 = outputs[1], outputs[2]
         self._r3, self._r4 = outputs[3], outputs[4]
