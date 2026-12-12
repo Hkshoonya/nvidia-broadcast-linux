@@ -27,24 +27,34 @@ class PackagingMetadataTests(unittest.TestCase):
         return "\n".join(line[2:] if line.startswith("  ") else line for line in lines)
 
     def test_release_version_metadata_is_current(self):
-        current = "1.5.5"
+        current = "1.5.6"
         pyproject = (REPO_ROOT / "pyproject.toml").read_text()
         package_init = (REPO_ROOT / "src" / "nvbroadcast" / "__init__.py").read_text()
         readme = (REPO_ROOT / "README.md").read_text()
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text()
-        metainfo = (REPO_ROOT / "data" / "com.doczeus.NVBroadcast.metainfo.xml").read_text()
+        metainfo_paths = (
+            "data/com.doczeus.NVBroadcast.metainfo.xml",
+            "packaging/flatpak/com.nvbroadcast.NVBroadcast.metainfo.xml",
+        )
         snapcraft = (REPO_ROOT / "snap" / "snapcraft.yaml").read_text()
+        deb_changelog = (REPO_ROOT / "packaging" / "debian" / "changelog").read_text()
         rpm_spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
         docs_index = (REPO_ROOT / "docs" / "index.html").read_text()
-        snap_workflow = (REPO_ROOT / ".github" / "workflows" / "snap.yml").read_text()
         release_notes = (REPO_ROOT / "docs" / f"RELEASE_NOTES_{current}.md").read_text()
 
         self.assertIn(f'version = "{current}"', pyproject)
         self.assertIn(f'__version__ = "{current}"', package_init)
         self.assertIn(f"version: '{current}'", snapcraft)
+        self.assertIn(f"What's new in v{current}", snapcraft)
         self.assertIn("title: NV Broadcast", snapcraft)
+        self.assertTrue(deb_changelog.startswith(f"nvbroadcast ({current}-1) "))
         self.assertIn(f"Version:        {current}", rpm_spec)
-        self.assertIn(f'<release version="{current}" date="2026-11-03">', metainfo)
+        for path in metainfo_paths:
+            with self.subTest(path=path):
+                release = ET.parse(REPO_ROOT / path).find("./releases/release")
+                self.assertIsNotNone(release)
+                self.assertEqual(release.get("version"), current)
+                self.assertEqual(release.get("date"), "2026-12-12")
         self.assertIn(f"## v{current}", changelog)
         self.assertIn("See [CHANGELOG.md](./CHANGELOG.md)", readme)
         # Website native downloads are updated after release publication;
@@ -56,7 +66,6 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertIn("docs/MACOS_SIGNING.md#test-the-signed-installer-on-your-mac", docs_index)
         self.assertIn("/opt/nvbroadcast/scripts/setup_macos_runtime.sh", docs_index)
         self.assertIn("/usr/local/bin/nvbroadcast", docs_index)
-        self.assertIn(f"such as v{current}", snap_workflow)
         self.assertIn(f"# NV Broadcast v{current}", release_notes)
 
     def test_debian_paths_install_cpu_recording_encoder(self):

@@ -62,6 +62,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.5.6" date="2026-12-12" type="development">
+      <description>
+        <p>Audio, camera, and runtime recovery candidate</p>
+        <ul>
+          <li>Reduce Linux virtual microphone backlog and show readable input names</li>
+          <li>Recover the virtual microphone after supported audio-server restarts</li>
+          <li>Keep usable cameras from partial device listings and frozen video in recordings</li>
+          <li>Use current Eye Contact landmarks when ready</li>
+          <li>Restore the previous native runtime after failed upgrade provisioning</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.5.5" date="2026-11-03">
       <description>
         <p>Responsive startup and face-effect recovery</p>

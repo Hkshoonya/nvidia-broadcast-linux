@@ -62,6 +62,18 @@
   </branding>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="1.5.6" date="2026-12-12" type="development">
+      <description>
+        <p>Audio, camera, and recording recovery candidate</p>
+        <ul>
+          <li>Reduce virtual microphone backlog and show readable input names</li>
+          <li>Recover the selected microphone when the audio connection can be restored</li>
+          <li>Explain when restoring audio requires quitting and reopening Broadcast</li>
+          <li>Keep usable cameras from partial device listings and frozen video in recordings</li>
+          <li>Use current Eye Contact landmarks when ready</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.5.5" date="2026-11-03">
       <description>
         <p>Responsive startup and face-effect recovery</p>

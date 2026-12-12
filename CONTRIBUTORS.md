@@ -93,11 +93,10 @@ Camera recovery, runtime ownership, and dependency security.
 
 Experimental Python 3.15 CPU tooling and native-model checks.
 
-**Delivery:** Not included in v1.5.4.
-
-These accepted changes are part of the unpublished v1.5.5 preparation; current
-package and platform acceptance remain recorded in the
-[release notes](docs/RELEASE_NOTES_1.5.5.md).
+**Delivery:** Included in the v1.5.5 source. The native face-model checks ship
+in the release. The Python 3.15 CPU route remains an opt-in source installation.
+See the [v1.5.5 release notes](docs/RELEASE_NOTES_1.5.5.md) for package and
+platform coverage.
 
 - Reported the MediaPipe face-model startup kill on Arch Linux and extended
   the isolated native probes to check model initialization before loading it
@@ -107,9 +106,8 @@ package and platform acceptance remain recorded in the
 - Added the experimental Linux x86_64 source-built Python 3.15 CPU route,
   including pinned AV/ONNX Runtime builds and native runtime checks
   ([#185](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/185)).
-  GPU support and physical-device acceptance remain separate. Both #180 and
-  #185 were accepted outside the frozen v1.5.4 source; this credit does not place them in that
-  published release or attribute later maintainer follow-up work to the author.
+  GPU support and physical-device acceptance remain tracked in
+  [#184](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/184).
 
 ## Contributors
 
