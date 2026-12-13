@@ -454,6 +454,54 @@ yum() { repo_install "$@"; }
             self.assertIn("NV Broadcast|NVbroadcast", script)
             self.assertIn('card_label="${', script)
 
+    def test_source_virtual_camera_setup_on_minimal_linux(self):
+        install_script = (REPO_ROOT / "install.sh").read_text()
+        step_start = install_script.index('echo "[2/7]')
+        step_end = install_script.index("# ─── Step 3:", step_start)
+        scripts = {
+            "source installer": "set -eE\n" + install_script[step_start:step_end],
+            "standalone setup": (REPO_ROOT / "scripts/setup_v4l2loopback.sh").read_text(),
+        }
+        for setup, script in scripts.items():
+            with self.subTest(setup=setup), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                commands = root / "commands"
+                commands.mkdir()
+                for command in ("grep", "mkdir", "rm", "tee"):
+                    (commands / command).symlink_to(shutil.which(command))
+                sudo = commands / "sudo"
+                sudo.write_text(
+                    '#!/bin/sh\ncase "$1" in\n'
+                    '  mkdir|rm|tee) exec "$@" ;;\n'
+                    '  modprobe) : > module-loaded ;;\n'
+                    '  *) exit 98 ;;\nesac\n'
+                )
+                sudo.chmod(0o755)
+                lsmod = commands / "lsmod"
+                lsmod.write_text("#!/bin/sh\nexit 0\n")
+                lsmod.chmod(0o755)
+                # Run the real setup code with filesystem paths and kernel commands isolated.
+                script = (
+                    script.replace("/etc/", "etc/")
+                    .replace("/sys/class/video4linux/", "sys/class/video4linux/")
+                    .replace('="/dev/video${', '="dev/video${')
+                )
+                env = {
+                    "PATH": str(commands),
+                    "NVBROADCAST_VCAM_DEVICE_NUM": "27",
+                }
+                result = subprocess.run(
+                    ["/bin/bash", "-c", script], cwd=root, env=env,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                conf = root / "etc/modprobe.d/nvbroadcast-v4l2loopback.conf"
+                autoload = root / "etc/modules-load.d/nvbroadcast-v4l2loopback.conf"
+                self.assertTrue(conf.is_file(), result.stdout + result.stderr)
+                self.assertIn('video_nr=27 card_label="NVbroadcast"', conf.read_text())
+                self.assertEqual(autoload.read_text(), "v4l2loopback\n")
+                self.assertTrue((root / "module-loaded").is_file())
+
     def test_core_runtime_includes_audio_denoiser_import_dependencies(self):
         pyproject = (REPO_ROOT / "pyproject.toml").read_text()
         snapcraft = (REPO_ROOT / "snap" / "snapcraft.yaml").read_text()

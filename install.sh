@@ -596,7 +596,8 @@ sudo rm -f /etc/modprobe.d/blucast-v4l2loopback.conf 2>/dev/null || true
 sudo rm -f /etc/modules-load.d/blucast-v4l2loopback.conf 2>/dev/null || true
 
 if [ ! -f "$V4L2_CONF" ] || grep -Eq 'card_label="(NVIDIA Broadcast|NVIDIA Broadcast Virtual Camera|NV Broadcast|NVbroadcast)"' "$V4L2_CONF"; then
-    if echo "$V4L2_OPTIONS" | sudo tee "$V4L2_CONF" > /dev/null; then
+    if sudo mkdir -p "${V4L2_CONF%/*}" &&
+       echo "$V4L2_OPTIONS" | sudo tee "$V4L2_CONF" > /dev/null; then
         echo "Created $V4L2_CONF"
     else
         echo "WARNING: Could not create $V4L2_CONF (sudo failed). Virtual camera may not auto-load."
@@ -604,7 +605,8 @@ if [ ! -f "$V4L2_CONF" ] || grep -Eq 'card_label="(NVIDIA Broadcast|NVIDIA Broad
 fi
 
 if [ ! -f "$V4L2_LOAD" ]; then
-    if echo "v4l2loopback" | sudo tee "$V4L2_LOAD" > /dev/null; then
+    if sudo mkdir -p "${V4L2_LOAD%/*}" &&
+       echo "v4l2loopback" | sudo tee "$V4L2_LOAD" > /dev/null; then
         echo "Created $V4L2_LOAD (auto-load on boot)"
     else
         echo "WARNING: Could not create $V4L2_LOAD (sudo failed)."
