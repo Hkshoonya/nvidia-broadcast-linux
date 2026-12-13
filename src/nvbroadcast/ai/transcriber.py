@@ -79,13 +79,16 @@ def _terminate_executor(executor: ProcessPoolExecutor) -> bool:
     return stopped
 
 
-def _await_worker_result(executor, future, timeout_s: int | float, purpose: str):
+def _await_worker_result(
+    executor, future, timeout_s: int | float, purpose: str, *, terminate_executor=None,
+):
     try:
         return future.result(timeout=timeout_s)
     except FutureTimeoutError as exc:
         if future.done():
             raise
-        stopped = _terminate_executor(executor)
+        terminate = terminate_executor or _terminate_executor
+        stopped = terminate(executor)
         status = "worker was terminated" if stopped else "worker termination was requested"
         raise WorkerDeadlineExceeded(
             f"{purpose} exceeded {timeout_s} seconds; transcription {status}"
@@ -303,6 +306,9 @@ class MeetingTranscriber:
         self._buffer_duration = 0.0
         self._lock = threading.Lock()
         self._processing_lock = threading.Lock()
+        self._initialization_lock = threading.Lock()
+        self._lifecycle_lock = threading.Lock()
+        self._closing = False
         # A slightly longer chunk plus overlap improves word-boundary accuracy
         # enough to matter for meeting notes without making the UI unusably slow.
         self._chunk_duration = float(os.getenv("NVBROADCAST_TRANSCRIBER_CHUNK_SECONDS", "3.2"))
@@ -352,56 +358,73 @@ class MeetingTranscriber:
 
     def initialize(self) -> bool:
         """Load Whisper in a worker, downloading a pinned model on first use."""
-        if self._initialized:
-            return True
+        # Warmup and Start Meeting share a single startup. Cleanup uses a
+        # separate lock so it can interrupt a worker during the model load.
+        with self._initialization_lock:
+            return self._initialize_worker()
+
+    def _initialize_worker(self) -> bool:
+        with self._lifecycle_lock:
+            if self._closing:
+                return False
+            if self._initialized:
+                return True
+        executor = None
         try:
             if not _has_supported_backend(self._backend_preference):
                 raise ImportError("No local transcription backend installed")
+            device = "cpu"
             try:
                 import torch
                 preferred = self._preferred_device
                 if preferred == "cuda" and torch.cuda.is_available():
-                    self._device = "cuda"
+                    device = "cuda"
                 elif preferred == "mps" and getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
-                    self._device = "mps"
-                else:
-                    self._device = "cpu"
-                # Streaming decode is more stable with fp32 across devices.
-                self._use_fp16 = False
+                    device = "mps"
             except Exception:
-                self._device = "cpu"
-                self._use_fp16 = False
-            print(f"[Transcriber] Loading Whisper {self._model_size} model on {self._device}...")
-
-            ctx = get_context("spawn")
-            self._executor = ProcessPoolExecutor(
-                max_workers=1,
-                mp_context=ctx,
-            )
-            # Load as a task so a trust error is returned to this process rather
-            # than turning an initializer failure into BrokenProcessPool.
-            future = self._executor.submit(
-                _init_transcriber_worker,
-                self._model_size,
-                self._device,
-                self._backend_preference,
-            )
-            self._backend_name = _await_worker_result(
-                self._executor,
+                pass
+            with self._lifecycle_lock:
+                if self._closing:
+                    return False
+                print(f"[Transcriber] Loading Whisper {self._model_size} model on {device}...")
+                executor = self._executor = ProcessPoolExecutor(
+                    max_workers=1,
+                    mp_context=get_context("spawn"),
+                )
+                # Submit before releasing the lock so cleanup can always see
+                # any worker that starts.
+                future = executor.submit(
+                    _init_transcriber_worker,
+                    self._model_size,
+                    device,
+                    self._backend_preference,
+                )
+            backend = _await_worker_result(
+                executor,
                 future,
                 _model_load_timeout_s(self._model_size, self._backend_preference),
                 "Model loading",
+                terminate_executor=self._abort_model_load,
             )
-            self._initialized = True
+            with self._lifecycle_lock:
+                if self._closing:
+                    return False
+                self._device = device
+                # Streaming decode is more stable with fp32 across devices.
+                self._use_fp16 = False
+                self._backend_name = backend
+                self._initialized = True
             print(
-                f"[Transcriber] Model loaded ({self._model_size}, {self._device}, {self._backend_name})"
+                f"[Transcriber] Model loaded ({self._model_size}, {device}, {backend})"
             )
             return True
         except Exception as e:
-            if self._executor is not None:
-                if not isinstance(e, WorkerDeadlineExceeded):
-                    self._executor.shutdown(wait=True, cancel_futures=True)
-                self._executor = None
+            with self._lifecycle_lock:
+                if executor is not None and self._executor is executor:
+                    self._executor = None
+                    executor.shutdown(wait=True, cancel_futures=True)
+                if self._closing:
+                    return False
             if isinstance(e, ImportError):
                 print(
                     "[Transcriber] No meeting transcription backend installed. "
@@ -411,20 +434,29 @@ class MeetingTranscriber:
             print(f"[Transcriber] Failed to load model: {e}")
             return False
 
+    def _abort_model_load(self, executor: ProcessPoolExecutor) -> bool:
+        with self._lifecycle_lock:
+            if self._executor is not executor:
+                return True
+            self._executor = None
+            return _terminate_executor(executor)
+
     def set_segment_callback(self, callback):
         """Receive live transcript segments as they are produced."""
         self._segment_callback = callback
 
     def start(self) -> bool:
         """Start recording a meeting transcript."""
-        if not self._initialized:
-            if not self.initialize():
+        if not self.initialize():
+            return False
+        with self._lifecycle_lock:
+            if self._closing:
                 return False
-        self._recording = True
-        self._start_time = time.monotonic()
-        self._segments = []
-        self._audio_buffer = []
-        self._buffer_duration = 0.0
+            self._recording = True
+            self._start_time = time.monotonic()
+            self._segments = []
+            self._audio_buffer = []
+            self._buffer_duration = 0.0
         print("[Transcriber] Meeting recording started")
         return True
 
@@ -447,7 +479,17 @@ class MeetingTranscriber:
 
     def cleanup(self):
         """Release worker resources explicitly during app shutdown."""
-        self._recording = False
+        with self._lifecycle_lock:
+            if self._closing:
+                return
+            self._closing = True
+            self._recording = False
+            loading_executor = None
+            if not self._initialized:
+                loading_executor, self._executor = self._executor, None
+        if loading_executor is not None:
+            _terminate_executor(loading_executor)
+
         thread = self._thread
         if thread is not None and thread.is_alive():
             thread.join(timeout=5)
@@ -459,10 +501,12 @@ class MeetingTranscriber:
             self._futures.clear()
         if pending:
             wait(pending, timeout=5)
-        if self._executor is not None:
-            self._executor.shutdown(wait=True, cancel_futures=True)
+        with self._lifecycle_lock:
+            executor = self._executor
             self._executor = None
-        self._initialized = False
+            self._initialized = False
+        if executor is not None:
+            executor.shutdown(wait=True, cancel_futures=True)
 
     def replace_segments(self, segments: list[TranscriptSegment]):
         with self._lock:

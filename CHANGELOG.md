@@ -53,6 +53,9 @@ is the current public release.
   3.15 but the supported interpreters lack desktop bindings.
   ([#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
   [#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225))
+- **Quit promptly during meeting model setup.** Closing Broadcast cancels a
+  meeting model that is still loading, including when network requests are
+  retrying. ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 

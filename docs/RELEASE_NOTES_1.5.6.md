@@ -71,6 +71,13 @@ the CPU thread cap. [@MrElmida](https://github.com/MrElmida) contributed
 the cuDNN library-name fix. The cumulative
 [contributor record](../CONTRIBUTORS.md) describes their accepted work.
 
+## Quit during meeting model setup
+
+Broadcast now cancels its startup meeting model load when you quit. A
+slow or unavailable network no longer holds the window open while the
+model request retries.
+([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
+
 ## Candidate verification
 
 The proposed release targets are the Ubuntu/Debian DEB, signed Fedora RPM,
