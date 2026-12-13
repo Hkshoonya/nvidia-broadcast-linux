@@ -27,6 +27,13 @@ from separately pinned source archives for the exact same releases and keep
 the existing network exclusions. These build tools stay outside the finished
 app's dependencies.
 
+Virtualenv's prompt tests use Bash with Readline. When probes detect Nix's
+setgid and ACL syscall restrictions, its in-build test hook defers only the
+matching upstream test IDs. Hosted qualification must also pass all 22 exact
+IDs against the same installed wheel and source archive in a digest-pinned,
+nonroot Linux container with a private temporary filesystem and no network.
+The Nix build sandbox and the container's default syscall policy stay active.
+
 The December refresh selects charset-normalizer 3.5.3, whose upstream source
 allows Setuptools 84.1.0. It retains the upstream test and import checks on the
 default Python build. Filelock 4.3.3 uses its hash-pinned upstream wheel and

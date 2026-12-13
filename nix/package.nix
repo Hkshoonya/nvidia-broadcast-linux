@@ -2,9 +2,12 @@
   lib,
   stdenv,
   autoPatchelfHook,
+  bashInteractive,
   fetchFromGitHub,
   fetchurl,
   findutils,
+  gnutar,
+  gzip,
   python313Packages,
   runCommand,
   wrapGAppsHook4,
@@ -95,7 +98,11 @@ let
     inherit (python.pkgs) numpy scipy opencv-contrib-python uvloop;
 
     setuptools = secureSetuptools;
-    virtualenv = previous.virtualenv.overridePythonAttrs (old: {
+    virtualenv = previous.virtualenv.overridePythonAttrs (old: let
+      checkInputs = [ bashInteractive ] ++ lib.remove final.flaky old.nativeCheckInputs ++ (with final; [
+        packaging setuptools pytest-env pytest-randomly pytest-timeout pytest-xdist
+      ]);
+    in {
       inherit (qualification.buildTools.virtualenv) version;
       pyproject = null;
       format = "wheel";
@@ -107,11 +114,22 @@ let
       dependencies = with final; [ distlib filelock packaging platformdirs python-discovery ];
       # Run the same-release test source against the installed wheel. Retain
       # the existing pytest hook and network exclusions.
-      preCheck = wheelPreCheck "virtualenv" (buildToolTestSource "virtualenv");
+      preCheck = wheelPreCheck "virtualenv" (buildToolTestSource "virtualenv") + ''
+        # The upstream prompt matrix expects Readline's separate prompt
+        # lines. The stdenv Bash has no Readline and concatenates them.
+        export PATH="${bashInteractive}/bin:$PATH"
+        mkdir "$NIX_BUILD_TOP/permission-plugin"
+        cp ${./virtualenv-test-permissions.py} "$NIX_BUILD_TOP/permission-plugin/nvb_virtualenv_permissions.py"
+        export PYTHONPATH="$NIX_BUILD_TOP/permission-plugin''${PYTHONPATH:+:$PYTHONPATH}"
+        pytestFlags+=(-p nvb_virtualenv_permissions)
+      '';
       postCheck = "cd ..";
-      nativeCheckInputs = lib.remove final.flaky old.nativeCheckInputs ++ (with final; [
-        packaging setuptools pytest-env pytest-randomly pytest-timeout pytest-xdist
-      ]);
+      nativeCheckInputs = checkInputs;
+      # The permission companion also runs this previously untested family.
+      disabledTests = lib.remove "test_app_data_setgid_keeps_group_write" old.disabledTests;
+      passthru = (old.passthru or { }) // {
+        permissionTestPythonInputs = [ final.pytest ] ++ builtins.filter (input: input ? pythonModule) checkInputs;
+      };
       meta = old.meta // {
         changelog = "https://github.com/pypa/virtualenv/blob/${qualification.buildTools.virtualenv.version}/docs/changelog.rst";
       };
@@ -188,6 +206,19 @@ let
       };
     });
   });
+
+  virtualenvPermissionEnvironment = python.withPackages (_:
+    [ pythonPackages.virtualenv ] ++ pythonPackages.virtualenv.permissionTestPythonInputs);
+  virtualenvPermissionRunner = writeShellScript "nvbroadcast-virtualenv-permissions" ''
+    set -euo pipefail
+    export PATH="${lib.makeBinPath [ bashInteractive coreutils gnutar gzip ]}"
+    export HOME="$(mktemp -d)" PYTHONNOUSERSITE=1
+    mkdir "$HOME/tests"
+    tar -xf ${buildToolTestSource "virtualenv"} --strip-components=1 -C "$HOME/tests"
+    cd "$HOME/tests"
+    exec timeout -k 5s 120s ${virtualenvPermissionEnvironment.interpreter} \
+      ${./virtualenv-test-permissions.py} ${pythonPackages.virtualenv}
+  '';
 
   pythonSourceIdentities = lib.mapAttrs (_name: interpreter: {
     version = interpreter.version;
@@ -678,6 +709,7 @@ pythonPackages.buildPythonApplication (finalAttrs: {
   '';
 
   passthru = {
+    inherit virtualenvPermissionRunner;
     pythonSourceQualification = {
       platforms = lib.mapAttrs (_name: platform: { inherit (platform) system config; }) nativePlatforms;
       interpreters = pythonSourceIdentities;

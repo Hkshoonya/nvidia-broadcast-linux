@@ -18,6 +18,7 @@ OUT = ROOT / "dist/nix-cpu"
 MAX_LOG = 2 * 1024**2
 MIN_FREE = 3 * 1024**3
 OFFICIAL_KEY = "cache.nixos.org-1:6NCHdD59X431o0gWypbMrAURkbJ16ZPMQFGspcDShjY="
+PERMISSION_TEST_IMAGE = "ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55"
 PROFILES = {
     "standard": {"build_derivations": 200, "download_bytes": 8 * 1024**3,
                  "unpacked_bytes": 12 * 1024**3, "build_scratch_bytes": 6 * 1024**3,
@@ -370,7 +371,10 @@ def main() -> None:
                 ".#packages.x86_64-linux.nvbroadcast.buildToolQualification"], 90, records)
             check_build_tools(json.loads(tools.read_text()), pins)
             execute("flake-evaluation", ["nix", "flake", "check", "--no-build", "--no-update-lock-file"], 120, records, json_output=False)
+            execute("permission-test-image", ["docker", "pull", "--platform=linux/amd64", PERMISSION_TEST_IMAGE],
+                    120, records, json_output=False)
             targets = [".#checks.x86_64-linux." + name for name in ("nvbroadcast", "help", "runtime", "module")]
+            targets.append(".#packages.x86_64-linux.nvbroadcast.virtualenvPermissionRunner")
             dry_run = execute("build-plan", ["nix", "build", "--dry-run", "--no-link", "--json", "--no-update-lock-file", *targets], 180, records)
             declared = [Path(item["outputs"]["out"]) for item in json.loads(dry_run.read_text())]
             present = len(declared) == len(targets) and all(
@@ -381,9 +385,11 @@ def main() -> None:
                               verified_present=present, profile=profile)
             (OUT / "build-budget.json").write_text(json.dumps(plan, indent=2) + "\n")
             result = execute("build-result", ["nix", "build", "--no-link", "--json", "--no-update-lock-file",
-                         "--max-silent-time", "600", "--timeout", str(limits["build_seconds"]), *targets],
+                         "--option", "log-lines", "1000", "--max-silent-time", "600",
+                         "--timeout", str(limits["build_seconds"]), *targets],
                          limits["build_seconds"], records)
             outputs = [Path(item["outputs"]["out"]) for item in json.loads(result.read_text())]
+            permission_runner = None
             for output in outputs:
                 if not output.resolve().is_relative_to(Path("/nix/store")):
                     raise ValueError("Build output is outside the Nix store")
@@ -392,8 +398,20 @@ def main() -> None:
                         checked_copy(output / name, name)
                 elif output.name.endswith("-module-evaluation.json"):
                     checked_copy(output, "module-evaluation.json")
+                elif output.name.endswith("-nvbroadcast-virtualenv-permissions"):
+                    permission_runner = output
             if not all((OUT / name).is_file() for name in ("runtime.json", "recording.json", "mimetypes.json", "module-evaluation.json")):
                 raise ValueError("Finished runtime/module evidence was not produced")
+            if permission_runner is None or not permission_runner.is_file():
+                raise ValueError("The exact virtualenv permission test runner was not built")
+            execute("virtualenv-permissions", [
+                "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--cap-drop=ALL",
+                "--security-opt=no-new-privileges", "--user=1000:1000", "--group-add=20001",
+                "--ipc=none", "--pids-limit=128", "--memory=512m",
+                "--tmpfs=/tmp:rw,exec,nosuid,nodev,size=128m,mode=1777",
+                "--mount=type=bind,src=/nix/store,dst=/nix/store,readonly",
+                "--entrypoint", str(permission_runner), PERMISSION_TEST_IMAGE,
+            ], 180, records, json_output=False)
         receipt["status"] = "preparation-only" if operation == "prepare-lock" else "pass"
     except BaseException as error:
         receipt["status"], receipt["error"] = "failed", str(error)
