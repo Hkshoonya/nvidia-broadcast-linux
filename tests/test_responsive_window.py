@@ -418,10 +418,13 @@ class ResponsiveWindowTests(unittest.TestCase):
                 self.assertIsInstance(chooser, Gtk.FileChooserNative)
                 self.addCleanup(chooser.destroy)
                 self.assertTrue(chooser.get_visible())
+                # Map the modal window before simulating its response.
+                self._settle()
                 self.assertEqual(chooser.get_filter().get_name(), "Images")
                 browse.emit("clicked")
                 self.assertIs(picker._native_chooser, chooser)
                 chooser.emit("response", Gtk.ResponseType.CANCEL)
+                self._settle()
 
         self.assertIsNone(picker._native_chooser)
         self.assertEqual(picker.selected_path, previous)
