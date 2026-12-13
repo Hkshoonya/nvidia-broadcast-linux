@@ -1188,6 +1188,7 @@ yum() { repo_install "$@"; }
     def _run_native_postinstall(
         postinstall, *, gpu, cuda_status, cpu_status, shell="/bin/sh",
         fail_stage="", fail_once=False, previous="none", post_argument="configure",
+        module_directories=("modprobe.d", "modules-load.d"),
     ):
         with tempfile.TemporaryDirectory(prefix="nvb-native-postinstall-") as tmp:
             root = Path(tmp)
@@ -1195,7 +1196,7 @@ yum() { repo_install "$@"; }
             commands.mkdir()
             calls = root / "calls"
             calls.touch()
-            for name in ("modprobe.d", "modules-load.d"):
+            for name in module_directories:
                 (root / name).mkdir()
             application = root / "application"
             scripts = application / "scripts"
@@ -1384,6 +1385,18 @@ yum() { repo_install "$@"; }
                     })
                     if retained:
                         self.assertIn("Restored the previous Python runtime", result.stdout)
+
+    def test_debian_postinstall_creates_missing_module_config_directories(self):
+        postinstall = (REPO_ROOT / "packaging/debian/postinst").read_text()
+        for module_directories in (("modprobe.d",), ()):
+            with self.subTest(module_directories=module_directories):
+                result, calls, layout = self._run_native_postinstall(
+                    postinstall, gpu=False, cuda_status=0, cpu_status=0, shell="/bin/bash",
+                    module_directories=module_directories,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["cpu", "integration"])
+                self.assertTrue(layout["installed"])
 
     def test_debian_abort_calls_preserve_runtime_without_provisioning(self):
         postinstall = (REPO_ROOT / "packaging/debian/postinst").read_text()
