@@ -101,6 +101,9 @@ let
       format = "wheel";
       src = pinnedBuildTool "virtualenv";
       build-system = [ ];
+      # The old source patch rewrites a Linux /bin/bash use that the newer
+      # tests already resolve from PATH. The wheel has no tests to patch.
+      postPatch = "";
       dependencies = with final; [ distlib filelock packaging platformdirs python-discovery ];
       # Run the same-release test source against the installed wheel. Retain
       # the existing pytest hook and network exclusions.
