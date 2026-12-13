@@ -397,6 +397,36 @@ class ResponsiveWindowTests(unittest.TestCase):
 
         self.assertTrue(any(device["device"] == "cpu_quality" for device in devices))
 
+    def test_background_browse_without_file_dialog_opens_native_chooser(self):
+        class GtkWithoutFileDialog:
+            def __getattr__(self, name):
+                if name == "FileDialog":
+                    raise AttributeError(name)
+                return getattr(Gtk, name)
+
+        picker = self.window._bg_image_picker
+        browse = picker.get_last_child().get_last_child()
+        selections = []
+        picker.connect("image-selected", lambda _picker, path: selections.append(path))
+        self.window.present()
+        with tempfile.TemporaryDirectory() as directory:
+            previous = str(Path(directory) / "previous.png")
+            picker.set_selected_path(previous)
+            with mock.patch("nvbroadcast.ui.controls.Gtk", GtkWithoutFileDialog()):
+                browse.emit("clicked")
+                chooser = picker._native_chooser
+                self.assertIsInstance(chooser, Gtk.FileChooserNative)
+                self.addCleanup(chooser.destroy)
+                self.assertTrue(chooser.get_visible())
+                self.assertEqual(chooser.get_filter().get_name(), "Images")
+                browse.emit("clicked")
+                self.assertIs(picker._native_chooser, chooser)
+                chooser.emit("response", Gtk.ResponseType.CANCEL)
+
+        self.assertIsNone(picker._native_chooser)
+        self.assertEqual(picker.selected_path, previous)
+        self.assertFalse(selections)
+
     @staticmethod
     def _settle(duration=0.15):
         deadline = time.monotonic() + duration
