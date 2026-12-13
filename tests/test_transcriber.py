@@ -1,5 +1,8 @@
+import threading
+import time
 import unittest
 import wave
+from concurrent.futures import Future
 from pathlib import Path
 import tempfile
 from unittest import mock
@@ -14,6 +17,11 @@ from nvbroadcast.ai.transcriber import (
     _normalize_backend_preference,
 )
 from nvbroadcast.core.platform import supports_openai_whisper_python
+
+
+def _block_model_load(marker: str, *_args):
+    Path(marker).touch()
+    time.sleep(30)
 
 
 class MeetingTranscriberTests(unittest.TestCase):
@@ -81,6 +89,118 @@ class MeetingTranscriberTests(unittest.TestCase):
             self.assertFalse(transcriber.initialize())
         executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
         self.assertIsNone(transcriber._executor)
+
+    def test_cleanup_terminates_a_warming_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "model-loading"
+            transcriber = MeetingTranscriber(str(marker))
+            initialized = []
+            warmup = threading.Thread(target=lambda: initialized.append(transcriber.initialize()))
+            cleanup = threading.Thread(target=transcriber.cleanup)
+            workers = ()
+            with mock.patch("nvbroadcast.ai.transcriber._has_supported_backend", return_value=True), \
+                 mock.patch("nvbroadcast.ai.transcriber._init_transcriber_worker", _block_model_load):
+                warmup.start()
+                try:
+                    deadline = time.monotonic() + 8
+                    while not marker.exists() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(marker.is_file(), "model worker did not start")
+                    workers = tuple(transcriber._executor._processes.values())
+                    cleanup.start()
+                    cleanup.join(timeout=5)
+                    self.assertFalse(cleanup.is_alive(), "cleanup was waiting for model loading")
+                    self.assertTrue(workers)
+                    self.assertFalse(any(worker.is_alive() for worker in workers))
+                finally:
+                    for worker in workers:
+                        if worker.is_alive():
+                            worker.kill()
+                        worker.join(timeout=2)
+                    warmup.join(timeout=5)
+                    if cleanup.ident is not None:
+                        cleanup.join(timeout=5)
+            self.assertFalse(warmup.is_alive())
+            self.assertEqual(initialized, [False])
+            self.assertFalse(transcriber.initialized)
+            self.assertIsNone(transcriber._executor)
+
+    def test_cleanup_prevents_late_model_worker_creation(self):
+        transcriber = MeetingTranscriber()
+        checking_backend = threading.Event()
+        continue_startup = threading.Event()
+
+        def detect_backend(_preference):
+            checking_backend.set()
+            return continue_startup.wait(5)
+
+        initialized = []
+        warmup = threading.Thread(target=lambda: initialized.append(transcriber.initialize()))
+        with mock.patch("nvbroadcast.ai.transcriber._has_supported_backend", side_effect=detect_backend), \
+             mock.patch("nvbroadcast.ai.transcriber.ProcessPoolExecutor") as executor:
+            warmup.start()
+            try:
+                self.assertTrue(checking_backend.wait(5))
+                transcriber.cleanup()
+            finally:
+                continue_startup.set()
+                warmup.join(timeout=5)
+            self.assertFalse(warmup.is_alive())
+            executor.assert_not_called()
+            self.assertEqual(initialized, [False])
+            self.assertFalse(transcriber.start())
+
+    def test_start_meeting_reuses_a_concurrent_warmup(self):
+        transcriber = MeetingTranscriber()
+        executor = mock.Mock()
+        loading = threading.Event()
+        starting_meeting = threading.Event()
+        startup_result = Future()
+        results = {}
+
+        def load_model(*_args):
+            loading.set()
+            return startup_result
+
+        lock = transcriber._initialization_lock
+
+        def acquire_lock():
+            if threading.current_thread() is start_meeting:
+                starting_meeting.set()
+            return lock.__enter__()
+
+        observed_lock = mock.MagicMock()
+        observed_lock.__enter__.side_effect = acquire_lock
+        observed_lock.__exit__.side_effect = lock.__exit__
+        executor.submit.side_effect = load_model
+
+        def warmup_model():
+            results["warmup"] = transcriber.initialize()
+
+        def start_recording():
+            results["meeting"] = transcriber.start()
+
+        warmup = threading.Thread(target=warmup_model)
+        start_meeting = threading.Thread(target=start_recording)
+        with mock.patch("nvbroadcast.ai.transcriber._has_supported_backend", return_value=True), \
+             mock.patch("nvbroadcast.ai.transcriber.ProcessPoolExecutor", return_value=executor) as pool, \
+             mock.patch.object(transcriber, "_initialization_lock", observed_lock):
+            warmup.start()
+            try:
+                self.assertTrue(loading.wait(5))
+                start_meeting.start()
+                self.assertTrue(starting_meeting.wait(5))
+            finally:
+                startup_result.set_result("faster-whisper")
+                warmup.join(timeout=5)
+                if start_meeting.ident is not None:
+                    start_meeting.join(timeout=5)
+            pool.assert_called_once()
+            executor.submit.assert_called_once()
+        self.assertEqual(results, {"warmup": True, "meeting": True})
+        self.assertTrue(transcriber.recording)
+        transcriber.cleanup()
+        executor.shutdown.assert_called_once_with(wait=True, cancel_futures=True)
 
     def test_worker_exit_poll_handles_early_join_return(self):
         from nvbroadcast.ai.transcriber import _wait_for_worker_exit
