@@ -988,6 +988,19 @@ class AudioPipeline:
             self._running = True
             self._start_idle_monitor()
 
+    def restart_helper(self):
+        """Apply live settings while keeping the virtual microphone connected."""
+        if not self._running or not self.uses_helper_process:
+            return
+        self._stop_helper_process()
+        if self._virtual_mic_backend == "pw-loopback":
+            # The Pulse helper can recover its own nodes. The parent still
+            # owns pw-loopback and can reuse or recreate it through start().
+            self._running = False
+            self.start()
+        elif not self._start_helper_process():
+            self.stop()
+
     def stop(self):
         self.microphone_reselection_required = False
         self._stop_idle_monitor()
