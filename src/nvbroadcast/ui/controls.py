@@ -11,7 +11,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
-from gi.repository import Gtk, Adw, GObject, Gio
+from gi.repository import Gtk, Adw, GObject, Gio, GLib
 
 from nvbroadcast.core.resources import find_bundled_backgrounds
 
@@ -226,6 +226,7 @@ class BackgroundImagePicker(Gtk.Box):
         self.append(file_row)
 
         self._selected_path = ""
+        self._native_chooser = None
         if self._bundled_paths:
             self.set_selected_path(str(self._bundled_paths[0]))
 
@@ -280,10 +281,10 @@ class BackgroundImagePicker(Gtk.Box):
 
     def _on_browse(self, button):
         """Open native file chooser dialog for image selection."""
+        if self._native_chooser is not None:
+            return
         window = self.get_root()
-
-        dialog = Gtk.FileDialog()
-        dialog.set_title("Select Background Image")
+        title = "Select Background Image"
 
         # Image file filter
         img_filter = Gtk.FileFilter()
@@ -294,14 +295,9 @@ class BackgroundImagePicker(Gtk.Box):
         img_filter.add_mime_type("image/bmp")
         img_filter.add_mime_type("image/tiff")
         img_filter.add_mime_type("image/svg+xml")
-        filters = Gio.ListStore.new(Gtk.FileFilter)
-        filters.append(img_filter)
         all_filter = Gtk.FileFilter()
         all_filter.set_name("All Files")
         all_filter.add_pattern("*")
-        filters.append(all_filter)
-        dialog.set_filters(filters)
-        dialog.set_default_filter(img_filter)
 
         # Start in previous directory or Pictures
         if self._selected_path:
@@ -309,16 +305,47 @@ class BackgroundImagePicker(Gtk.Box):
         else:
             pictures = os.path.expanduser("~/Pictures")
             start_dir = Gio.File.new_for_path(pictures if os.path.isdir(pictures) else os.path.expanduser("~"))
-        dialog.set_initial_folder(start_dir)
+        if hasattr(Gtk, "FileDialog"):
+            dialog = Gtk.FileDialog()
+            dialog.set_title(title)
+            filters = Gio.ListStore.new(Gtk.FileFilter)
+            filters.append(img_filter)
+            filters.append(all_filter)
+            dialog.set_filters(filters)
+            dialog.set_default_filter(img_filter)
+            dialog.set_initial_folder(start_dir)
+            dialog.open(window, None, self._on_file_chosen)
+            return
 
-        dialog.open(window, None, self._on_file_chosen)
+        chooser = Gtk.FileChooserNative.new(title, window, Gtk.FileChooserAction.OPEN, None, None)
+        chooser.set_modal(True)
+        chooser.add_filter(img_filter)
+        chooser.add_filter(all_filter)
+        chooser.set_filter(img_filter)
+        try:
+            chooser.set_current_folder(start_dir)
+        except GLib.Error:
+            pass  # Use the chooser's default if the saved folder is unavailable.
+        chooser.connect("response", self._on_native_file_chosen)
+        self._native_chooser = chooser
+        chooser.show()
 
     def _on_file_chosen(self, dialog, result):
         try:
-            gfile = dialog.open_finish(result)
-            if gfile:
-                path = gfile.get_path()
-                self.set_selected_path(path)
-                self.emit("image-selected", path)
-        except Exception:
+            self._apply_chosen_file(dialog.open_finish(result))
+        except GLib.Error:
             pass  # User cancelled
+
+    def _on_native_file_chosen(self, chooser, response):
+        try:
+            if response == Gtk.ResponseType.ACCEPT:
+                self._apply_chosen_file(chooser.get_file())
+        finally:
+            chooser.destroy()
+            self._native_chooser = None
+
+    def _apply_chosen_file(self, gfile):
+        path = gfile.get_path() if gfile else None
+        if path:
+            self.set_selected_path(path)
+            self.emit("image-selected", path)
