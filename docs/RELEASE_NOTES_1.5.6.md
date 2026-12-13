@@ -78,6 +78,20 @@ slow or unavailable network no longer holds the window open while the
 model request retries.
 ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
 
+## Linux compatibility
+
+The DEB, source installer and standalone virtual camera setup create missing
+kernel module configuration directories before writing their settings. This
+fixes setup on minimal Debian systems where the boot-time module directory
+may be absent.
+([#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),
+[#250](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/250))
+
+Replace mode can browse for a custom background on GTK versions before 4.10.
+The native chooser preserves the image filters, starting directory and
+previous selection when you cancel.
+([#251](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/251))
+
 ## Candidate verification
 
 The proposed release targets are the Ubuntu/Debian DEB, signed Fedora RPM,

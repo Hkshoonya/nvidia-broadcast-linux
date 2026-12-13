@@ -56,6 +56,13 @@ is the current public release.
 - **Quit promptly during meeting model setup.** Closing Broadcast cancels a
   meeting model that is still loading, including when network requests are
   retrying. ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
+- **Fix virtual camera setup on minimal Linux systems.** The DEB and the
+  source setup create the directories needed to save module configuration.
+  ([#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),
+  [#250](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/250))
+- **Choose a custom background on older GTK desktops.** Replace mode opens a
+  native file chooser when you select Browse on GTK versions before 4.10.
+  ([#251](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/251))
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
