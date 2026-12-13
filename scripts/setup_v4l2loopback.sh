@@ -22,6 +22,7 @@ echo "=== NVbroadcast Virtual Camera Setup ==="
 
 # Make persistent across reboots
 CONF_FILE="/etc/modprobe.d/nvbroadcast-v4l2loopback.conf"
+LOAD_FILE="/etc/modules-load.d/nvbroadcast-v4l2loopback.conf"
 if [ -e "$DEVICE" ]; then
     if ! command -v v4l2-ctl &>/dev/null || \
        ! v4l2-ctl -D -d "$DEVICE" 2>/dev/null | \
@@ -34,8 +35,9 @@ fi
 
 if [ ! -f "$CONF_FILE" ] || grep -Eq 'card_label="(NVIDIA Broadcast|NVIDIA Broadcast Virtual Camera|NV Broadcast|NVbroadcast)"' "$CONF_FILE"; then
     echo "Creating persistent config at ${CONF_FILE}..."
+    sudo mkdir -p "${CONF_FILE%/*}" "${LOAD_FILE%/*}"
     echo "options v4l2loopback devices=1 video_nr=${DEVICE_NUM} card_label=\"${LABEL}\" exclusive_caps=1 max_buffers=4" | sudo tee "$CONF_FILE"
-    echo "v4l2loopback" | sudo tee /etc/modules-load.d/nvbroadcast-v4l2loopback.conf
+    echo "v4l2loopback" | sudo tee "$LOAD_FILE"
     echo "Config saved. Virtual camera will persist across reboots."
 fi
 
