@@ -3838,27 +3838,37 @@ class VideoEffects:
     # the caller then falls back to the CPU path for that frame.
 
     def gpu_output_eligible(self) -> bool:
-        """Whether the device-resident composite path can currently run."""
-        with self._lock:
-            if self._engine_reload_in_progress:
-                return False
-            backend = self._backend
-            session = getattr(backend, "session", None)
-            try:
-                providers = session.get_providers() if session is not None else ()
-            except Exception:
-                providers = ()
-            has_gpu_provider = any(
-                provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider")
-                for provider in providers
-            )
-        return (
+        """Whether the device-resident composite path can currently run.
+
+        Called from the capture callback for every frame, so it must never
+        wait for inference: the lock-free conditions are checked first (they
+        already rule out Replace and Remove), and the engine lock is only
+        taken if it is free. While inference holds it, no engine reload can
+        swap the backend, so the session is read without it.
+        """
+        if not (
             self._bg_removal_enabled
             and self._initialized
             and self._compositing in ("cupy", "gstreamer_gl")
             and self._gpu_matte_eligible()
-            and has_gpu_provider
             and _get_fused_kernel() is not None
+        ):
+            return False
+        locked = self._lock.acquire(blocking=False)
+        try:
+            if self._engine_reload_in_progress:
+                return False
+            session = getattr(self._backend, "session", None)
+            try:
+                providers = session.get_providers() if session is not None else ()
+            except Exception:
+                providers = ()
+        finally:
+            if locked:
+                self._lock.release()
+        return any(
+            provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider")
+            for provider in providers
         )
 
     def _store_final_matte_gpu(self, alpha, width: int, height: int,
