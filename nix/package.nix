@@ -436,7 +436,8 @@ let
       BUILD_SHARED_LIBS = "0";
     };
     nativeBuildInputs = oldAttrs.nativeBuildInputs ++ [ onnxPythonPackages.scikit-build-core ];
-    postPatch = (oldAttrs.postPatch or "") + ''
+    # Apply the protobuf substitution for the pinned ONNX 1.22.0 source.
+    postPatch = ''
       substituteInPlace pyproject.toml \
         --replace-fail '"protobuf==4.25.1"' '"protobuf>=4.25.1"'
     '';
