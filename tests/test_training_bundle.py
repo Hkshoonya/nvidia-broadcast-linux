@@ -40,6 +40,7 @@ class TrainingBundleTests(unittest.TestCase):
             sys.modules["onnxruntime"] = types.SimpleNamespace(
                 InferenceSession=_FakeInferenceSession,
                 SessionOptions=_FakeSessionOptions,
+                RunOptions=lambda: types.SimpleNamespace(terminate=False),
                 GraphOptimizationLevel=_FakeGraphOptimizationLevel,
             )
 

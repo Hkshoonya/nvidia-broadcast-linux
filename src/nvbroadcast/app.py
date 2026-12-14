@@ -3675,6 +3675,7 @@ class NVBroadcastApp(Adw.Application):
 
     def do_shutdown(self):
         self._remove_shutdown_signal_handlers()
+        self._video_effects.cancel_inline_gpu_inference()
         self._cancel_startup_tray_wait()
         self._cancel_noise_intensity_restart()
         self._stop_mode_availability()
