@@ -3792,8 +3792,11 @@ class NVBroadcastApp(Adw.Application):
         if self._speaker_monitor:
             self._speaker_monitor.stop()
         self._transcriber.cleanup()
-        self._inference_stage.shutdown()
-        self._video_effects.cleanup()
+        # Never block Quit on a stalled inference job: the effects it uses
+        # are released by its worker once it finishes.
+        if not self._inference_stage.shutdown(then=self._video_effects.cleanup):
+            print("[NV Broadcast] inference job still running at quit; "
+                  "effects are released when it finishes", flush=True)
         self._autoframe.cleanup()
         self._beautifier.cleanup()
         self._perf_monitor.stop()

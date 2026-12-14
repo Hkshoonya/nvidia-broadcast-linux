@@ -117,6 +117,8 @@ class PipelinedInferenceStage:
         # the async-worker handoff). No frame is queued until they have run.
         self._deferred: list[Callable[[], None]] = []
         self._running_deferred = False
+        # Set by shutdown(); no frame is queued afterwards.
+        self._closed = False
 
     @property
     def depth(self) -> int:
@@ -202,7 +204,7 @@ class PipelinedInferenceStage:
                 # finish before any newer frame touches the matte history.
                 self._abandon_locked()
             self._drop_expired_locked(time.monotonic())
-            if self._busy_locked():
+            if self._closed or self._busy_locked():
                 return None
             future = self._submit(frame, width, height)
             self._pending.append(
@@ -324,9 +326,32 @@ class PipelinedInferenceStage:
                 with self._lock:
                     self._running_deferred = False
 
-    def shutdown(self) -> None:
+    def shutdown(self, then: Callable[[], None] | None = None) -> bool:
+        """Close the stage without waiting past the drain budget.
+
+        Admission closes for good, and in-flight jobs get at most
+        DRAIN_TIMEOUT_S to finish. If they did, the workers are released and
+        ``then`` runs now; returns True. Otherwise returns False at once: the
+        stalled job keeps its worker and everything it uses, and the workers
+        are released and ``then`` runs (for example the effects cleanup) on
+        that worker when the job finishes. Queued stage jobs are not
+        cancelled, so a later stage never sees a cancelled predecessor.
+        """
+        with self._lock:
+            self._closed = True
         self.drain()
         with self._lock:
             executors, self._executors = self._executors, None
+
+        def release() -> None:
+            for executor in executors or ():
+                executor.shutdown(wait=False)
+            if then is not None:
+                then()
+
+        if self.run_when_idle(release):
+            return True
+        # No new work can be submitted; queued jobs still run to completion.
         for executor in executors or ():
-            executor.shutdown(wait=True, cancel_futures=True)
+            executor.shutdown(wait=False)
+        return False

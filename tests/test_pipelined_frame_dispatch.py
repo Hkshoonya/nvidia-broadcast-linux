@@ -240,5 +240,49 @@ class StalledDrainHandoffTests(unittest.TestCase):
 
 
 
+class QuitWithInFlightJobTests(unittest.TestCase):
+    def test_quit_does_not_wait_for_the_job_and_cleans_up_after_it(self):
+        release, cleaned = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        order = []
+
+        def infer(frame, width, height):
+            release.wait(5)
+            order.append("infer")
+            return frame
+
+        stage = PipelinedInferenceStage(infer, lambda value: value)
+        stage.DRAIN_TIMEOUT_S = 0.1
+        stage.advance(b"f0", 4, 2)
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        for name in ("_cancel_startup_tray_wait", "_stop_mode_availability"):
+            setattr(app, name, mock.Mock())
+        for name in ("_window", "_hotkey_manager", "_vcam_monitor", "_tray",
+                     "_meeting_capture", "_video_pipeline", "_pipeline_teardown",
+                     "_audio_pipeline", "_speaker_monitor"):
+            setattr(app, name, None)
+        app.config = object()
+        app._transcriber = mock.Mock()
+        app._autoframe = mock.Mock()
+        app._beautifier = mock.Mock()
+        app._perf_monitor = mock.Mock()
+        app._inference_stage = stage
+        app._video_effects = mock.Mock()
+        app._video_effects.cleanup.side_effect = lambda: (
+            order.append("cleanup"), cleaned.set())
+        with mock.patch.object(app_module, "save_config"), \
+             mock.patch.object(app_module.Adw.Application, "do_shutdown") as gtk_shutdown:
+            started = time.monotonic()
+            app.do_shutdown()
+            elapsed = time.monotonic() - started
+        self.assertLess(elapsed, 0.5)
+        gtk_shutdown.assert_called_once_with(app)
+        # The worker still owns the effects; they are released after it.
+        app._video_effects.cleanup.assert_not_called()
+        release.set()
+        self.assertTrue(cleaned.wait(2))
+        self.assertEqual(order, ["infer", "cleanup"])
+
+
 if __name__ == "__main__":
     unittest.main()

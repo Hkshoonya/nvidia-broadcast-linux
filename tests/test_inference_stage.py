@@ -263,6 +263,56 @@ class DeferredResetTests(unittest.TestCase):
         self.assertEqual(calls, [1])
 
 
+class ShutdownTests(unittest.TestCase):
+    """Quit must not wait for a stalled job; the job keeps its resources."""
+
+    def setUp(self):
+        self.release = threading.Event()
+        self.addCleanup(self.release.set)
+        self.order = []
+
+        def infer(frame, *_args):
+            if frame == "stall":
+                self.release.wait(5)
+            self.order.append(("infer", frame))
+            return frame
+
+        def refine(value):
+            self.order.append(("refine", value))
+            return value
+
+        self.stage = PipelinedInferenceStage(infer, refine)
+        self.stage.DRAIN_TIMEOUT_S = 0.1
+
+    def test_shutdown_returns_within_the_drain_budget(self):
+        self.stage.advance("stall", 4, 2)
+        cleaned = threading.Event()
+        started = time.monotonic()
+        self.assertFalse(self.stage.shutdown(
+            then=lambda: (self.order.append(("cleanup", None)), cleaned.set())))
+        self.assertLess(time.monotonic() - started, 0.4)
+        self.assertFalse(cleaned.is_set())
+        # Closed for good: nothing new is queued.
+        self.assertIsNone(self.stage.advance("late", 4, 2))
+        threads = [t for t in threading.enumerate() if t.name.startswith("nvb-infer-stage")]
+        self.release.set()
+        self.assertTrue(cleaned.wait(2))
+        # The stalled job and its later stage finished before the cleanup ran.
+        self.assertEqual(self.order, [("infer", "stall"), ("refine", "stall"),
+                                      ("cleanup", None)])
+        for thread in threads:
+            thread.join(2)
+            self.assertFalse(thread.is_alive())
+
+    def test_idle_shutdown_cleans_up_immediately(self):
+        self.assertIsNone(self.stage.advance("f0", 4, 2))
+        calls = []
+        self.assertTrue(self.stage.shutdown(then=lambda: calls.append(1)))
+        self.assertEqual(calls, [1])
+        self.assertIsNone(self.stage.advance("late", 4, 2))
+        self.assertNotIn(("infer", "late"), self.order)
+
+
 class ChainedStageTests(unittest.TestCase):
     def test_chained_stages_keep_per_stage_order_and_pairing(self):
         seen = {"infer": [], "refine": [], "matte": []}
