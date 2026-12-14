@@ -60,7 +60,9 @@
   or the switch to the async alpha worker, the matte reset and the async
   worker wait for it, and every frame path skips inference meanwhile without
   blocking the capture thread. Quit no longer waits for a stalled inference
-  job; the effects it uses are released when it finishes.
+  job: the process exits without tearing down what the job still uses, and
+  the per-frame GPU eligibility check never waits for the inference lock, so
+  stopping capture cannot hang behind it.
   Several full-frame matte steps also avoid redundant temporaries with
   bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
   the serial path.

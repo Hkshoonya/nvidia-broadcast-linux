@@ -279,6 +279,8 @@ class QuitWithInFlightJobTests(unittest.TestCase):
         gtk_shutdown.assert_called_once_with(app)
         # The worker still owns the effects; they are released after it.
         app._video_effects.cleanup.assert_not_called()
+        # main() then exits without waiting for the job.
+        self.assertTrue(app._inference_job_running_at_quit)
         release.set()
         self.assertTrue(cleaned.wait(2))
         self.assertEqual(order, ["infer", "cleanup"])

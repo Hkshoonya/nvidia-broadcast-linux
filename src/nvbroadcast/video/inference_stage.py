@@ -26,10 +26,11 @@ frame's identity, never with the newer capture that happened to collect it.
 from __future__ import annotations
 
 import os
+import queue
 import threading
 import time
 from collections import deque
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future
 from concurrent.futures import TimeoutError as FutureTimeout
 from typing import Any, Callable, NamedTuple, Sequence
 
@@ -92,6 +93,61 @@ class StageStats:
         print(f"[NV Broadcast] stage stats {fps:.1f}/s " + " ".join(parts), flush=True)
 
 
+class _SerialWorker:
+    """One daemon thread that runs submitted jobs in order.
+
+    Used instead of ThreadPoolExecutor, whose non-daemon workers are joined
+    when Python exits: a stalled inference job would then keep the process
+    alive after Quit. These workers never delay process exit.
+    """
+
+    def __init__(self, name: str):
+        self._jobs: queue.SimpleQueue = queue.SimpleQueue()
+        self._lock = threading.Lock()
+        self._closed = False
+        self._thread = threading.Thread(target=self._run, name=name, daemon=True)
+
+    def submit(self, fn: Callable, *args) -> Future:
+        future: Future = Future()
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("inference stage worker is shut down")
+            self._jobs.put((future, fn, args))
+            if not self._thread.is_alive() and self._thread.ident is None:
+                # Started with its first job, like ThreadPoolExecutor.
+                self._thread.start()
+        return future
+
+    def _run(self) -> None:
+        while True:
+            job = self._jobs.get()
+            if job is None:
+                return
+            future, fn, args = job
+            if not future.set_running_or_notify_cancel():
+                continue
+            try:
+                result = fn(*args)
+            except BaseException as exc:  # delivered to the waiting caller
+                future.set_exception(exc)
+            else:
+                future.set_result(result)
+
+    @property
+    def thread(self) -> threading.Thread:
+        return self._thread
+
+    def shutdown(self, wait: bool = True) -> None:
+        """Stop after the queued jobs; never cancels them."""
+        with self._lock:
+            if not self._closed:
+                self._closed = True
+                self._jobs.put(None)
+        if (wait and self._thread.ident is not None
+                and threading.current_thread() is not self._thread):
+            self._thread.join()
+
+
 class PipelinedInferenceStage:
     """Chain of single-worker stages with one frame in flight per stage."""
 
@@ -107,7 +163,7 @@ class PipelinedInferenceStage:
         self._stages: Sequence[Callable] = (first, *rest)
         self.stats = StageStats()
         self._lock = threading.Lock()
-        self._executors: list[ThreadPoolExecutor] | None = None
+        self._executors: list[_SerialWorker] | None = None
         self._pending: deque[_Pending] = deque()
         # Discarded frames whose stage jobs are still running. New frames
         # wait for them (by being skipped, never by blocking) so a stalled
@@ -125,11 +181,10 @@ class PipelinedInferenceStage:
         """Frames in flight once the pipeline is full."""
         return len(self._stages)
 
-    def _ensure_executors(self) -> list[ThreadPoolExecutor]:
+    def _ensure_executors(self) -> list[_SerialWorker]:
         if self._executors is None:
             self._executors = [
-                ThreadPoolExecutor(max_workers=1,
-                                   thread_name_prefix=f"nvb-infer-stage{index}")
+                _SerialWorker(f"nvb-infer-stage{index}")
                 for index in range(len(self._stages))
             ]
         return self._executors
@@ -336,6 +391,7 @@ class PipelinedInferenceStage:
         are released and ``then`` runs (for example the effects cleanup) on
         that worker when the job finishes. Queued stage jobs are not
         cancelled, so a later stage never sees a cancelled predecessor.
+        The workers are daemon threads and never keep the process alive.
         """
         with self._lock:
             self._closed = True

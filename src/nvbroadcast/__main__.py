@@ -77,7 +77,26 @@ def main():
     mark("modules imported")
     app = NVBroadcastApp()
     mark("app constructed")
-    return app.run(sys.argv)
+    status = app.run(sys.argv)
+    if getattr(app, "_inference_job_running_at_quit", False):
+        _exit_beside_running_job(status)
+    return status
+
+
+def _exit_beside_running_job(status) -> None:
+    """End the process at once while a stalled inference job still runs.
+
+    Normal interpreter shutdown would tear down modules and objects that the
+    job's worker thread may still be using (the ONNX Runtime session, CUDA
+    buffers). Settings and pipelines are already saved and stopped, so flush
+    the output and exit without that teardown; the OS releases the rest.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except Exception:
+            pass
+    os._exit(status if isinstance(status, int) else 0)
 
 
 if __name__ == "__main__":

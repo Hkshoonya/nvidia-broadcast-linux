@@ -1,13 +1,20 @@
 """Ordering, identity and freshness contract of the pipelined inference stage."""
 
+import os
+import subprocess
+import sys
+import textwrap
 import threading
 import time
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 from nvbroadcast.video import inference_stage
 from nvbroadcast.video.inference_stage import PipelinedInferenceStage
+
+SRC = Path(__file__).resolve().parents[1] / "src"
 
 
 def _src(index, generation=1):
@@ -311,6 +318,32 @@ class ShutdownTests(unittest.TestCase):
         self.assertEqual(calls, [1])
         self.assertIsNone(self.stage.advance("late", 4, 2))
         self.assertNotIn(("infer", "late"), self.order)
+
+
+class ProcessExitTests(unittest.TestCase):
+    """A stalled job must not keep the Python process alive after Quit."""
+
+    def test_process_exits_while_a_stage_job_is_held(self):
+        script = textwrap.dedent("""
+            import threading, time
+            from nvbroadcast.video.inference_stage import PipelinedInferenceStage
+            hold = threading.Event()
+            stage = PipelinedInferenceStage(lambda frame, *_: hold.wait(20))
+            stage.DRAIN_TIMEOUT_S = 0.1
+            stage.advance("held", 4, 2)
+            time.sleep(0.05)
+            print("shutdown", stage.shutdown(then=lambda: print("cleanup")), flush=True)
+        """)
+        started = time.monotonic()
+        result = subprocess.run(
+            [sys.executable, "-c", script], capture_output=True, text=True,
+            timeout=15, env={**os.environ, "PYTHONPATH": str(SRC)})
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("shutdown False", result.stdout)
+        # The held job never finished, so the cleanup never ran under it.
+        self.assertNotIn("cleanup", result.stdout)
+        self.assertLess(elapsed, 5.0)
 
 
 class ChainedStageTests(unittest.TestCase):

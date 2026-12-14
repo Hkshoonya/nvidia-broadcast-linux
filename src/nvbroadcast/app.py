@@ -3795,8 +3795,10 @@ class NVBroadcastApp(Adw.Application):
         # Never block Quit on a stalled inference job: the effects it uses
         # are released by its worker once it finishes.
         if not self._inference_stage.shutdown(then=self._video_effects.cleanup):
+            # Checked by main() once GTK returns, to exit without waiting.
+            self._inference_job_running_at_quit = True
             print("[NV Broadcast] inference job still running at quit; "
-                  "effects are released when it finishes", flush=True)
+                  "exiting without waiting for it", flush=True)
         self._autoframe.cleanup()
         self._beautifier.cleanup()
         self._perf_monitor.stop()
