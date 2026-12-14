@@ -115,6 +115,10 @@ let
       # Run the same-release test source against the installed wheel. Retain
       # the existing pytest hook and network exclusions.
       preCheck = wheelPreCheck "virtualenv" (buildToolTestSource "virtualenv") + ''
+        # These relocation cases replace PATH and need Coreutils inside it.
+        patch --fuzz=0 -p1 < ${./virtualenv-21.15.14-test-relocation-path.patch}
+        substituteInPlace tests/unit/activation/test_bash.py \
+          --replace-fail '@coreutils@' '${coreutils}'
         # The upstream prompt matrix expects Readline's separate prompt
         # lines. The stdenv Bash has no Readline and concatenates them.
         export PATH="${bashInteractive}/bin:$PATH"

@@ -27,7 +27,8 @@ from separately pinned source archives for the exact same releases and keep
 the existing network exclusions. These build tools stay outside the finished
 app's dependencies.
 
-Virtualenv's prompt tests use Bash with Readline. When probes detect Nix's
+Virtualenv's prompt tests use Bash with Readline. Its relocation cases use the
+pinned Coreutils directory in their isolated test PATH. When probes detect Nix's
 setgid and ACL syscall restrictions, its in-build test hook defers only the
 matching upstream test IDs. Hosted qualification must also pass all 22 exact
 IDs against the same installed wheel and source archive in a digest-pinned,
