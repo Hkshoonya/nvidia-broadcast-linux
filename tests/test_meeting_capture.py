@@ -65,6 +65,12 @@ class MeetingAudioCaptureTests(unittest.TestCase):
                 capture._pipeline.get_by_name("speaker-src").get_property("device"),
                 "alsa_output.demo.monitor",
             )
+            self.assertTrue(
+                capture._pipeline.get_by_name("mic-src").get_property("provide-clock")
+            )
+            self.assertFalse(
+                capture._pipeline.get_by_name("speaker-src").get_property("provide-clock")
+            )
             self.assertEqual(
                 capture._pipeline.get_by_name("meeting-file").get_property("location"),
                 "/tmp/meeting audio.wav",

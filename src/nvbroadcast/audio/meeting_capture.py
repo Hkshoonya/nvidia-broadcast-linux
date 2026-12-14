@@ -168,6 +168,9 @@ class MeetingAudioCapture:
         source = Gst.ElementFactory.make(self._source_backend, f"{name}-src")
         if source is None:
             raise RuntimeError(f"Meeting audio source missing: {self._source_backend}")
+        # An idle speaker monitor can stall the clock for both audio branches.
+        if name == "speaker" and source.find_property("provide-clock") is not None:
+            source.set_property("provide-clock", False)
         if target:
             source.set_property(
                 "device" if self._source_backend in ("pulsesrc", "osxaudiosrc") else "target-object",
