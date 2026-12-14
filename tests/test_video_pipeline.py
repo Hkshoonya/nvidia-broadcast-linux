@@ -2,6 +2,7 @@ import subprocess
 import unittest
 import threading
 import time
+from concurrent.futures import CancelledError
 from types import SimpleNamespace
 from unittest import mock
 
@@ -848,6 +849,28 @@ class GpuPathFailureBridgingTests(unittest.TestCase):
                   if c.args[0] == "push-buffer"]
         self.assertEqual(len(pushes), 1, "vcam must still receive a frame")
         self.assertEqual(pushes[0].args[1].get_size(), len(payload))
+
+    def test_cancelled_gpu_frame_is_not_recorded_or_published(self):
+        processor = mock.Mock()
+        processor.configure.return_value = True
+        processor.composite.side_effect = CancelledError
+        pipeline = self._make_pipeline(processor)
+        pipeline._last_good_yuy2 = (b"\x80" * 16, (4, 2))
+        pipeline._recording = True
+        pipeline._rec_appsrc = mock.Mock()
+        appsink = self._make_appsink()
+        appsink.emit.return_value.get_buffer.return_value.map.return_value = (
+            True, SimpleNamespace(data=b"\x00" * 12))
+
+        result = pipeline._on_effects_sample_gpu(appsink)
+
+        self.assertEqual(result, Gst.FlowReturn.OK)
+        processor.composite.assert_called_once()
+        processor.download_bgra.assert_not_called()
+        pipeline._rec_appsrc.emit.assert_not_called()
+        pipeline._vcam_appsrc.emit.assert_not_called()
+        self.assertEqual(pipeline._gpu_path_errors, 0)
+        self.assertEqual(pipeline._callbacks_in_flight, 0)
 
     def test_stale_sized_frame_is_not_replayed(self):
         processor = mock.Mock()

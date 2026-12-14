@@ -12,6 +12,7 @@ import threading
 import time
 import types
 import unittest
+from concurrent.futures import CancelledError
 from unittest import mock
 
 
@@ -45,6 +46,7 @@ def _install_fake_onnxruntime() -> None:
     fake = types.SimpleNamespace(
         InferenceSession=_FakeInferenceSession,
         SessionOptions=_FakeSessionOptions,
+        RunOptions=lambda: types.SimpleNamespace(terminate=False),
         GraphOptimizationLevel=_FakeGraphOptimizationLevel,
     )
     sys.modules["onnxruntime"] = fake
@@ -862,6 +864,32 @@ class BackgroundOverlayTests(unittest.TestCase):
 
         self.assertIsNone(alpha)
         self.assertEqual(backend.calls, 0)
+
+    def test_quit_cancels_inline_inference_without_backend_recovery(self):
+        effects = self._make_effects()
+        effects.gpu_output_eligible = mock.Mock(return_value=True)
+        effects._gpu_matte_eligible = mock.Mock(return_value=True)
+        effects._cupy = types.SimpleNamespace(
+            cuda=types.SimpleNamespace(Device=lambda _index: contextlib.nullcontext()),
+        )
+        backend = mock.Mock()
+        effects._backend = backend
+
+        def hold_until_quit(_frame, _width, _height, options):
+            self.assertFalse(options.terminate)
+            effects.cancel_inline_gpu_inference()
+            self.assertTrue(options.terminate)
+            raise RuntimeError("ONNX Runtime stopped the inference")
+
+        backend.infer_gpu.side_effect = hold_until_quit
+
+        with self.assertRaises(CancelledError):
+            effects.process_frame_gpu(object(), 4, 4)
+
+        backend.infer_gpu.assert_called_once()
+        backend._invalidate_iobinding.assert_not_called()
+        backend._recover_cuda_session.assert_not_called()
+        backend.infer.assert_not_called()
 
     def test_gpu_inference_cuda_failure_rebuilds_damaged_session(self):
         effects = self._make_effects()

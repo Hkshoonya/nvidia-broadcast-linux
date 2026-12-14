@@ -3602,6 +3602,7 @@ class NVBroadcastApp(Adw.Application):
     # --- Lifecycle ---
 
     def do_shutdown(self):
+        self._video_effects.cancel_inline_gpu_inference()
         self._cancel_startup_tray_wait()
         self._stop_mode_availability()
         save_config(self.config)

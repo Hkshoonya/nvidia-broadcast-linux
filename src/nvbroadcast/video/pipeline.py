@@ -12,6 +12,7 @@ Switches between modes when effects are toggled.
 """
 
 import json
+from concurrent.futures import CancelledError
 from dataclasses import dataclass
 import os
 import subprocess
@@ -1122,7 +1123,12 @@ class VideoPipeline:
                 inference_due = self._inference_due()
 
                 if gpu_pure:
-                    proc.composite(mirror=mirror, inline_inference=inline)
+                    try:
+                        proc.composite(mirror=mirror, inline_inference=inline)
+                    except CancelledError:
+                        # Quit cancelled this frame. Do not publish source pixels
+                        # or bridge the gap with a frame under the cancelled PTS.
+                        return Gst.FlowReturn.OK
                     if (not inline and self._alpha_worker_enabled
                             and self._alpha_callback and inference_due):
                         src = proc.download_bgra(source=True)
