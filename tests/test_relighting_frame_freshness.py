@@ -1,4 +1,4 @@
-"""Frame-matched Relighting dispatch without native imports or image data.
+"""Frame-matched Eye Contact and Relighting dispatch without image data.
 
 The processing method is extracted from the application with its two native
 imports replaced by scalar test boundaries. No camera, model or pixels exist
@@ -22,7 +22,7 @@ def _app_class(namespace):
     tree = ast.parse(APP_SOURCE.read_text())
     source = next(node for node in tree.body
                   if isinstance(node, ast.ClassDef) and node.name == "NVBroadcastApp")
-    names = {"_process_frame", "_face_effect_load_score", "_landmark_reuse_frames"}
+    names = {"_process_frame", "_should_infer_inline", "_face_effect_load_score", "_landmark_reuse_frames"}
     body = [copy.deepcopy(node) for node in source.body
             if isinstance(node, ast.FunctionDef) and node.name in names]
     if {node.name for node in body} != names:
@@ -119,12 +119,13 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
                              latest=current)
             elif completion == "no_face":
                 state.update(completed_frame=frame, completed_result=None, latest=None)
+                tracker.detection_status = SimpleNamespace(state="no_face")
             elif completion == "different":
                 state.update(completed_frame=object(), completed_result=different,
                              latest=different)
             elif completion == "steady":
                 state.update(completed_frame=frame, completed_result=old)
-            elif completion != "none":
+            elif completion not in ("none", "during_eye"):
                 raise AssertionError("Unknown generated completion schedule")
             return composite_frame
 
@@ -132,6 +133,9 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
             def process(frame, *args, **kwargs):
                 events.append(name)
                 self.assertIs(frame, composite_frame)
+                if name == "eye" and completion == "during_eye":
+                    state.update(completed_frame=state["requested_raw"],
+                                 completed_result=current, latest=current)
                 return frame
             return mock.Mock(side_effect=process)
 
@@ -155,6 +159,7 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
         app._autoframe = SimpleNamespace(enabled=False)
         app._mirror = False
         app._inline_inference = True
+        app._video_pipeline = None
         app._video_effects = SimpleNamespace(
             enabled=True, _use_fused_kernel=False,
             last_output_face_overlay=(False, False),
@@ -177,35 +182,51 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
                                composite=composite_frame, events=events,
                                raw=state["requested_raw"])
 
-    def test_current_frame_completion_replaces_only_relighting_snapshot(self):
+    def test_current_frame_completion_is_shared_by_eye_contact_and_relighting(self):
         run = self.run_frame("current")
 
         run.app._eye_contact.process_frame.assert_called_once_with(
-            run.composite, landmarks=run.old)
+            run.composite, landmarks=run.current)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.current)
         run.tracker.completed_for_frame.assert_called_once_with(run.raw)
         self.assertEqual(run.tracker.request_async.call_args.kwargs["reuse_frames"], 1)
         self.assertLess(run.events.index("background"), run.events.index("completion_lookup"))
-        self.assertLess(run.events.index("eye"), run.events.index("completion_lookup"))
+        self.assertLess(run.events.index("completion_lookup"), run.events.index("eye"))
         self.assertLess(run.events.index("completion_lookup"), run.events.index("relight"))
 
     def test_no_current_completion_keeps_captured_cached_result(self):
         run = self.run_frame("none")
 
+        run.app._eye_contact.process_frame.assert_called_once_with(
+            run.composite, landmarks=run.old)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.old)
 
-    def test_current_no_face_completion_drops_stale_relighting(self):
+    def test_relighting_uses_completion_that_arrived_during_eye_contact(self):
+        run = self.run_frame("during_eye")
+
+        run.app._eye_contact.process_frame.assert_called_once_with(
+            run.composite, landmarks=run.old)
+        run.app._relighter.process_frame.assert_called_once_with(
+            run.composite, run.alpha, landmarks=run.current)
+        self.assertEqual(run.tracker.completed_for_frame.call_args_list,
+                         [mock.call(run.raw), mock.call(run.raw)])
+        self.assertEqual(run.events[-4:],
+                         ["completion_lookup", "eye", "completion_lookup", "relight"])
+
+    def test_current_no_face_completion_drops_stale_effect_landmarks(self):
         run = self.run_frame("no_face")
 
         run.app._relighter.process_frame.assert_not_called()
-        run.app._eye_contact.process_frame.assert_called_once_with(
-            run.composite, landmarks=run.old)
+        run.app._eye_contact.process_frame.assert_not_called()
+        run.app._eye_contact.set_tracking_status.assert_called_once_with("no_face")
 
     def test_different_frame_completion_cannot_replace_this_frames_snapshot(self):
         run = self.run_frame("different")
 
+        run.app._eye_contact.process_frame.assert_called_once_with(
+            run.composite, landmarks=run.old)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.old)
 
@@ -218,18 +239,19 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
             run.composite, run.alpha, landmarks=run.old)
         self.assertIs(run.output, _PAYLOAD)
 
-    def test_disabled_relighting_does_not_read_completion_or_change_eye_input(self):
-        run = self.run_frame("current", relight=False)
+    def test_eye_contact_uses_first_completion_with_relighting_disabled(self):
+        run = self.run_frame("current", relight=False, cached=_EMPTY)
 
-        run.tracker.completed_for_frame.assert_not_called()
+        run.tracker.completed_for_frame.assert_called_once_with(run.raw)
         run.app._relighter.process_frame.assert_not_called()
         run.app._eye_contact.process_frame.assert_called_once_with(
-            run.composite, landmarks=run.old)
+            run.composite, landmarks=run.current)
 
     def test_first_current_completion_is_usable_after_an_empty_cached_result(self):
         run = self.run_frame("current", cached=_EMPTY)
 
-        run.app._eye_contact.process_frame.assert_not_called()
+        run.app._eye_contact.process_frame.assert_called_once_with(
+            run.composite, landmarks=run.current)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.current)
 
@@ -242,19 +264,19 @@ class RelightingFrameFreshnessTests(unittest.TestCase):
         run = self.run_frame("none", cached=_EMPTY, ready=False)
 
         run.tracker.request_async.assert_not_called()
-        run.tracker.completed_for_frame.assert_called_once_with(run.raw)
+        run.tracker.completed_for_frame.assert_not_called()
         run.app._eye_contact.process_frame.assert_not_called()
         run.app._eye_contact.set_tracking_status.assert_called_once_with("unavailable")
         run.app._relighter.process_frame.assert_not_called()
         self.assertIs(run.output, _PAYLOAD)
 
-    def test_beauty_and_eye_keep_their_original_snapshot(self):
+    def test_beauty_keeps_its_original_snapshot(self):
         run = self.run_frame("current", beauty=True)
 
         self.assertIs(run.app._beautifier.process_frame_array.call_args.kwargs["landmarks"],
                       run.old)
         run.app._eye_contact.process_frame.assert_called_once_with(
-            run.composite, landmarks=run.old)
+            run.composite, landmarks=run.current)
         run.app._relighter.process_frame.assert_called_once_with(
             run.composite, run.alpha, landmarks=run.current)
         self.assertLess(run.events.index("beauty"), run.events.index("completion_lookup"))

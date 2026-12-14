@@ -750,6 +750,20 @@ class VideoPipelineRebuildTests(unittest.TestCase):
         self.assertEqual(result, Gst.FlowReturn.OK)
         send_frame.assert_called_once_with(output_frame)
 
+    def test_alpha_submission_after_disable_does_not_start_worker(self):
+        pipeline = VideoPipeline()
+        callback = mock.Mock()
+        pipeline.set_alpha_callback(callback)
+        pipeline.set_alpha_worker_enabled(False)
+
+        try:
+            pipeline._submit_alpha_frame(bytes(16), 2, 2)
+            self.assertIsNone(pipeline._alpha_thread)
+            self.assertIsNone(pipeline._alpha_pending)
+            callback.assert_not_called()
+        finally:
+            pipeline._stop_alpha_worker()
+
     def test_alpha_worker_reuses_single_thread_and_keeps_latest_frame(self):
         pipeline = VideoPipeline()
         seen_threads = []

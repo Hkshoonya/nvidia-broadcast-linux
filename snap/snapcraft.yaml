@@ -203,6 +203,22 @@ parts:
             nvidia-cufft-cu12 \
             nvidia-nvjitlink-cu12 \
             nvidia-cuda-nvrtc-cu12
+          # Add the wheel's versioned cuDNN names before the Snap is read-only.
+          "$CRAFT_PART_INSTALL/bin/python3" -IB - "$CRAFT_PART_SRC" "$CRAFT_PART_INSTALL" "$SNAP_PYTHON_SITE" <<'PY'
+      from importlib import metadata
+      from pathlib import Path
+      import runpy
+      import sys
+
+      source, install, site = (Path(path).resolve() for path in sys.argv[1:])
+      if not site.is_relative_to(install):
+          raise SystemExit("The cuDNN staging site is outside the Snap build directory.")
+      installer = runpy.run_path(str(source / "scripts" / "install_runtime_variant.py"))
+      wheels = list(metadata.distributions(name=installer["CUDNN_DISTRIBUTION"], path=[str(site)]))
+      if len(wheels) != 1:
+          raise SystemExit("Expected one CUDA 12 cuDNN wheel in the Snap staging site.")
+      installer["link_cudnn_versioned_sonames"](wheels[0], site)
+      PY
           # nvImageCodec + nvJPEG add about 256 MB installed. The Snap keeps
           # GStreamer's CPU MJPEG decoder and still uses CUDA for inference,
           # compositing, colorspace conversion, and virtual-camera output.

@@ -776,8 +776,16 @@ def list_camera_devices() -> list[dict[str, str]]:
             text=True,
             timeout=3,
         )
-        if result.returncode != 0:
-            return []
+        partial_listing = result.returncode != 0
+        if partial_listing:
+            # Older v4l2-ctl prints the inventory before opening its default node.
+            error = result.stderr.strip()
+            default_node_failed = (
+                error == "Cannot open device /dev/video0, exiting."
+                or error.startswith("Failed to open /dev/video0: ")
+            )
+            if result.returncode != 1 or not default_node_failed:
+                return []
         lines = result.stdout.split("\n")
         current_name = ""
         is_loopback = False
@@ -792,20 +800,26 @@ def list_camera_devices() -> list[dict[str, str]]:
                     break
 
         for line in lines:
-            if line and not line.startswith("\t") and not line.startswith(" "):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if not line[0].isspace():
                 add_current_group()
-                current_name = line.rstrip(":")
+                current_name = stripped.rstrip(":")
+                if partial_listing and not stripped.endswith(":"):
+                    current_name = ""
                 is_loopback = _is_virtual_camera_name(current_name)
                 group_devices = []
-            elif line.strip() and not line.strip().startswith("/dev/"):
+            elif stripped.startswith("/dev/"):
+                device = stripped.partition(" <- ")[0]
+                if _video_nr_from_device(device) is not None:
+                    group_devices.append(device)
+            elif current_name:
                 # Continuation line (e.g. "  Broadcast (platform:v4l2loopback-010):")
-                cont = line.strip().rstrip(":")
+                cont = stripped.rstrip(":")
                 if _is_virtual_camera_name(cont):
                     is_loopback = True
                 current_name = f"{current_name} {cont}".strip()
-            elif line.strip().startswith("/dev/video"):
-                dev = line.strip()
-                group_devices.append(dev)
         add_current_group()
     except (subprocess.CalledProcessError, FileNotFoundError, subprocess.TimeoutExpired):
         pass

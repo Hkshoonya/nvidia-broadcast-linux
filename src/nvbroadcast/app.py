@@ -1597,12 +1597,13 @@ class NVBroadcastApp(Adw.Application):
             and self._video_effects.enabled
             and self._video_effects.gpu_output_eligible()
         )
-        return gpu_pure, self._mirror, self._inline_inference
+        return gpu_pure, self._mirror, self._should_infer_inline()
 
     def _pipelined_inference_enabled(self) -> bool:
         """Whether inline inference may overlap with the previous composite."""
         return (
-            self._inline_inference
+            # Not while a retiring async alpha worker still owns the matte.
+            self._should_infer_inline()
             and self._video_effects.enabled
             # A skip cadence reuses the previous committed matte; keep its
             # serial ordering exact by not overlapping frames.
@@ -1778,7 +1779,7 @@ class NVBroadcastApp(Adw.Application):
                 frame=result_frame)
             fused_enhance, fused_edge_darken = self._video_effects.last_output_face_overlay
         elif self._video_effects.enabled:
-            if self._inline_inference:
+            if self._should_infer_inline():
                 result_frame = self._video_effects.process_frame_array(
                     result_frame, width, height, mirror=gpu_mirror)
             else:
@@ -1803,7 +1804,13 @@ class NVBroadcastApp(Adw.Application):
             if self._video_effects.enabled:
                 alpha_u8 = self._video_effects.latest_final_matte_u8(width, height)
 
+            matched = False
             if self._eye_contact.enabled:
+                if landmarker.ready:
+                    # An exact completion can also report no face.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
                 if landmarks is not None:
                     result_frame = self._eye_contact.process_frame(result_frame, landmarks=landmarks)
                 else:
@@ -1811,13 +1818,14 @@ class NVBroadcastApp(Adw.Application):
                         landmarker.detection_status.state if landmarker.ready else "unavailable"
                     )
             if self._relighter.enabled:
-                # Detection overlaps background work. Prefer a completion for
-                # this source frame, including no-face, without blocking.
-                matched, completed = landmarker.completed_for_frame(raw_frame)
-                relight_landmarks = completed if matched else landmarks
-                if relight_landmarks is not None:
+                if landmarker.ready and not matched:
+                    # Detection may finish while Eye Contact is processing.
+                    matched, completed = landmarker.completed_for_frame(raw_frame)
+                    if matched:
+                        landmarks = completed
+                if landmarks is not None:
                     result_frame = self._relighter.process_frame(
-                        result_frame, alpha_u8, landmarks=relight_landmarks)
+                        result_frame, alpha_u8, landmarks=landmarks)
 
         if self._autoframe.enabled:
             result_frame = self._autoframe.process_frame_array(result_frame, width, height)
@@ -1885,8 +1893,18 @@ class NVBroadcastApp(Adw.Application):
             and getattr(self._video_effects, "mode", "") == "replace"
         )
 
+    def _should_infer_inline(self) -> bool:
+        pipeline = self._video_pipeline
+        # Continue compositing the cached matte while the old worker finishes.
+        return self._inline_inference and (
+            pipeline is None or pipeline.inline_alpha_ready
+        )
+
     def _refresh_inference_policy(self) -> None:
         inline = self._compute_inline_inference()
+        pipeline = self._video_pipeline
+        if inline and pipeline is not None:
+            pipeline.set_alpha_worker_enabled(False)
         self._inline_inference = inline
         if not inline:
             # The async alpha worker takes over inference; never let it run
@@ -1941,6 +1959,7 @@ class NVBroadcastApp(Adw.Application):
             return
         self._video_effects.mode = mode
         self.config.video.background_mode = mode
+        self._refresh_inference_policy()
         save_config(self.config)
 
     def set_bg_image(self, path: str):
@@ -2019,7 +2038,6 @@ class NVBroadcastApp(Adw.Application):
         self._refresh_inference_policy()
         if self._video_pipeline:
             self._video_pipeline.set_effects_fps(effects_fps)
-            self._apply_alpha_worker_policy()
         self._sync_gpu_frame_path()
 
         save_config(self.config)

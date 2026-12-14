@@ -49,7 +49,7 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertIn("See [CHANGELOG.md](./CHANGELOG.md)", readme)
         # Website native downloads are updated after release publication;
         # Snap channel availability is reported separately.
-        published = "1.5.4"
+        published = "1.5.5"
         self.assertIn(f"nvbroadcast_{published}-1_all.deb", docs_index)
         self.assertIn(f"nvbroadcast-{published}-1.noarch.rpm", docs_index)
         self.assertIn(f"NVBroadcast-{published}-1.pkg", docs_index)
@@ -194,7 +194,7 @@ yum() { repo_install "$@"; }
         nodes = {node["@type"]: node for node in graph}
         self.assertEqual(nodes["WebSite"]["url"], f"{canonical}/")
         application = nodes["SoftwareApplication"]
-        self.assertEqual(application["softwareVersion"], "1.5.4")
+        self.assertEqual(application["softwareVersion"], "1.5.5")
         self.assertEqual(application["applicationCategory"], "MultimediaApplication")
         self.assertEqual(application["offers"]["price"], "0")
 
@@ -453,6 +453,54 @@ yum() { repo_install "$@"; }
             self.assertIn("is not a v4l2loopback virtual camera", script)
             self.assertIn("NV Broadcast|NVbroadcast", script)
             self.assertIn('card_label="${', script)
+
+    def test_source_virtual_camera_setup_on_minimal_linux(self):
+        install_script = (REPO_ROOT / "install.sh").read_text()
+        step_start = install_script.index('echo "[2/7]')
+        step_end = install_script.index("# ─── Step 3:", step_start)
+        scripts = {
+            "source installer": "set -eE\n" + install_script[step_start:step_end],
+            "standalone setup": (REPO_ROOT / "scripts/setup_v4l2loopback.sh").read_text(),
+        }
+        for setup, script in scripts.items():
+            with self.subTest(setup=setup), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                commands = root / "commands"
+                commands.mkdir()
+                for command in ("grep", "mkdir", "rm", "tee"):
+                    (commands / command).symlink_to(shutil.which(command))
+                sudo = commands / "sudo"
+                sudo.write_text(
+                    '#!/bin/sh\ncase "$1" in\n'
+                    '  mkdir|rm|tee) exec "$@" ;;\n'
+                    '  modprobe) : > module-loaded ;;\n'
+                    '  *) exit 98 ;;\nesac\n'
+                )
+                sudo.chmod(0o755)
+                lsmod = commands / "lsmod"
+                lsmod.write_text("#!/bin/sh\nexit 0\n")
+                lsmod.chmod(0o755)
+                # Run the real setup code with filesystem paths and kernel commands isolated.
+                script = (
+                    script.replace("/etc/", "etc/")
+                    .replace("/sys/class/video4linux/", "sys/class/video4linux/")
+                    .replace('="/dev/video${', '="dev/video${')
+                )
+                env = {
+                    "PATH": str(commands),
+                    "NVBROADCAST_VCAM_DEVICE_NUM": "27",
+                }
+                result = subprocess.run(
+                    ["/bin/bash", "-c", script], cwd=root, env=env,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                conf = root / "etc/modprobe.d/nvbroadcast-v4l2loopback.conf"
+                autoload = root / "etc/modules-load.d/nvbroadcast-v4l2loopback.conf"
+                self.assertTrue(conf.is_file(), result.stdout + result.stderr)
+                self.assertIn('video_nr=27 card_label="NVbroadcast"', conf.read_text())
+                self.assertEqual(autoload.read_text(), "v4l2loopback\n")
+                self.assertTrue((root / "module-loaded").is_file())
 
     def test_core_runtime_includes_audio_denoiser_import_dependencies(self):
         pyproject = (REPO_ROOT / "pyproject.toml").read_text()
@@ -1123,9 +1171,18 @@ yum() { repo_install "$@"; }
 
     def test_readme_documents_cuda_extra_for_source_gpu_installs(self):
         readme = (REPO_ROOT / "README.md").read_text()
-        self.assertIn('pip install -e ".[cuda]"', readme)
+        manual = readme.split("<summary>Click to expand manual install steps</summary>", 1)[1]
+        manual = manual.split("</details>", 1)[0]
+        blocks = manual.split("```")[1::2]
+        cpu = next(block for block in blocks if 'pip install -e ".[cpu]"' in block)
+        cuda = next(block for block in blocks if "--variant cuda --editable" in block)
+        self.assertNotEqual(cpu, cuda)
+        self.assertIn(
+            "python scripts/install_runtime_variant.py --project . "
+            "--variant cuda --editable --source-venv .venv", cuda,
+        )
+        self.assertNotIn('pip install -e ".[cuda]"', manual)
         self.assertIn('./install.sh --runtime cuda', readme)
-        self.assertIn('pip install -e ".[cpu]"', readme)
         self.assertIn("Never overlay `.[cuda]`", readme)
         self.assertIn(
             'pip install "cupy-cuda12x>=14.1.1,<15" '
@@ -1179,6 +1236,7 @@ yum() { repo_install "$@"; }
     def _run_native_postinstall(
         postinstall, *, gpu, cuda_status, cpu_status, shell="/bin/sh",
         fail_stage="", fail_once=False, previous="none", post_argument="configure",
+        module_directories=("modprobe.d", "modules-load.d"),
     ):
         with tempfile.TemporaryDirectory(prefix="nvb-native-postinstall-") as tmp:
             root = Path(tmp)
@@ -1186,7 +1244,7 @@ yum() { repo_install "$@"; }
             commands.mkdir()
             calls = root / "calls"
             calls.touch()
-            for name in ("modprobe.d", "modules-load.d"):
+            for name in module_directories:
                 (root / name).mkdir()
             application = root / "application"
             scripts = application / "scripts"
@@ -1375,6 +1433,18 @@ yum() { repo_install "$@"; }
                     })
                     if retained:
                         self.assertIn("Restored the previous Python runtime", result.stdout)
+
+    def test_debian_postinstall_creates_missing_module_config_directories(self):
+        postinstall = (REPO_ROOT / "packaging/debian/postinst").read_text()
+        for module_directories in (("modprobe.d",), ()):
+            with self.subTest(module_directories=module_directories):
+                result, calls, layout = self._run_native_postinstall(
+                    postinstall, gpu=False, cuda_status=0, cpu_status=0, shell="/bin/bash",
+                    module_directories=module_directories,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(calls, ["cpu", "integration"])
+                self.assertTrue(layout["installed"])
 
     def test_debian_abort_calls_preserve_runtime_without_provisioning(self):
         postinstall = (REPO_ROOT / "packaging/debian/postinst").read_text()
@@ -1746,26 +1816,44 @@ printf 'plugin-resolution\n' >> "$NVB_TEST_CALLS"
         ) + "\n"
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            commands, venv = root / "commands", root / "install"
+            commands = root / "commands"
             commands.mkdir()
-            (venv / "bin").mkdir(parents=True)
             sdk_python = commands / "python3"
             sdk_python.write_text('#!/bin/sh\necho "Unexpected SDK pip" >&2\nexit 95\n')
             sdk_python.chmod(0o755)
-            fixed_python = venv / "bin" / "python3"
+            wheel = root / "wheel"
+            library = Path("nvidia/cudnn/lib/libcudnn_ops.so.9")
+            (wheel / library.parent).mkdir(parents=True)
+            (wheel / library).write_bytes(b"\x7fELF")
+            info = wheel / "nvidia_cudnn_cu12-9.28.1.4.dist-info"
+            info.mkdir()
+            (info / "METADATA").write_text("Name: nvidia-cudnn-cu12\nVersion: 9.28.1.4\n")
+            (info / "RECORD").write_text(f"{library.as_posix()},,\n{info.name}/RECORD,,\n")
+            fixed_python = root / "fixed-python"
             fixed_python.write_text('''#!/bin/sh
-test "$1" = -m && test "$2" = pip || exit 96
+set -e
+if [ "$1" != -m ] || [ "$2" != pip ]; then
+  exec "$NVB_TEST_PYTHON" "$@"
+fi
 printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
+case "$*" in
+  *nvidia-cudnn-cu12*) cp -R "$NVB_TEST_WHEEL/." "$CRAFT_PART_INSTALL/lib/python3/dist-packages/" ;;
+esac
 ''')
             fixed_python.chmod(0o755)
             for arch, owner in (("amd64", "onnxruntime-gpu==1.24.4"),
                                 ("arm64", "onnxruntime==1.24.4")):
                 with self.subTest(arch=arch):
+                    venv = root / f"install-{arch}"
+                    (venv / "bin").mkdir(parents=True)
+                    (venv / "bin" / "python3").symlink_to(fixed_python)
                     calls = root / f"calls-{arch}"
                     result = subprocess.run(["bash", "-e"], input=script,
                         capture_output=True, text=True,
                         env={**os.environ, "PATH": str(commands) + os.pathsep + os.environ["PATH"],
                              "CRAFT_PART_INSTALL": str(venv), "CRAFT_ARCH_BUILD_FOR": arch,
+                             "CRAFT_PART_SRC": str(REPO_ROOT), "NVB_TEST_PYTHON": sys.executable,
+                             "NVB_TEST_WHEEL": str(wheel),
                              "NVB_TEST_CALLS": str(calls)})
                     self.assertEqual(result.returncode, 0, result.stderr)
                     operations = calls.read_text().splitlines()
@@ -1775,6 +1863,10 @@ printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
                     for operation in operations:
                         self.assertIn("--no-deps", operation)
                         self.assertIn(f"--target {venv}/lib/python3/dist-packages", operation)
+                    alias = venv / "lib/python3/dist-packages" / library.with_suffix(".9.28.1")
+                    self.assertEqual(alias.is_symlink(), arch == "amd64")
+                    if arch == "amd64":
+                        self.assertEqual(os.readlink(alias), library.name)
 
     def test_snap_validates_runtime_dependency_closure(self):
         snapcraft = (REPO_ROOT / "snap" / "snapcraft.yaml").read_text()
@@ -1924,8 +2016,9 @@ printf '%s\\n' "$*" >> "$NVB_TEST_CALLS"
             any(item.startswith("faster-whisper") for item in extras["meeting"])
         )
         self.assertIn("`.[cpu,meeting]`", readme)
-        self.assertIn("`.[cuda,meeting]`", readme)
-        self.assertIn("./install.sh --runtime auto --with-meeting", readme)
+        self.assertIn("`--meeting-backends faster` to the manual", readme)
+        self.assertIn("adding `.[cuda,meeting]` with plain pip.", readme)
+        self.assertIn("./install.sh --runtime cpu --with-meeting", readme)
 
     def test_macos_source_support_is_distinct_from_pkg_wheel_baseline(self):
         installer = (REPO_ROOT / "install_macos.sh").read_text()

@@ -20,7 +20,7 @@ class PipelinedFrameDispatchTests(unittest.TestCase):
         app = NVBroadcastApp.__new__(NVBroadcastApp)
         app._inline_inference = inline
         app._video_effects = SimpleNamespace(enabled=enabled)
-        app._video_pipeline = object()
+        app._video_pipeline = SimpleNamespace(inline_alpha_ready=True)
         app._inference_stage_owner = None
         self.inferred = []
 
@@ -69,6 +69,17 @@ class PipelinedFrameDispatchTests(unittest.TestCase):
         self.assertEqual(self.rendered[-1], (result.output[4:], None))
         self.assertFalse(app._inference_stage.active)
 
+    def test_no_pipelining_while_the_async_worker_still_owns_the_matte(self):
+        app = self._app()
+        app._video_pipeline.inline_alpha_ready = False
+        result = app._process_effect_frame(b"f0", 4, 2, _src(0))
+        self.assertEqual((result.output, result.source.pts), (b"out:f0", 0))
+        self.assertEqual(self.rendered, [(b"f0", None)])
+        self.assertEqual(self.inferred, [])
+        app._video_pipeline.inline_alpha_ready = True
+        self.assertEqual(app._process_effect_frame(b"f1", 4, 2, _src(1)), (None, None))
+        self.assertEqual(self.inferred, [b"f1"])
+
     def test_disabled_effects_never_pipeline(self):
         app = self._app(enabled=False)
         self.assertEqual(app._process_effect_frame(b"f0", 4, 2, _src(0)).output, b"out:f0")
@@ -86,7 +97,7 @@ class PipelinedFrameDispatchTests(unittest.TestCase):
         app = self._app()
         for index in range(4):
             app._process_effect_frame(f"old{index}".encode(), 4, 2, _src(index))
-        app._video_pipeline = object()
+        app._video_pipeline = SimpleNamespace(inline_alpha_ready=True)
         outputs = [app._process_effect_frame(f"new{i}".encode(), 4, 2, _src(i)).output
                    for i in range(3)]
         self.assertEqual(outputs, [None, None, b"out:new0"])
@@ -212,10 +223,13 @@ class StalledDrainHandoffTests(unittest.TestCase):
 
     def test_app_never_enables_the_worker_outside_the_policy(self):
         import inspect
+        import re
+        enable = re.compile(r"set_alpha_worker_enabled\((?!False\))")
         source = inspect.getsource(NVBroadcastApp)
         policy = inspect.getsource(NVBroadcastApp._apply_alpha_worker_policy)
-        self.assertEqual(source.count("set_alpha_worker_enabled("),
-                         policy.count("set_alpha_worker_enabled("))
+        # Disabling may happen anywhere; enabling only through the policy.
+        self.assertGreater(len(enable.findall(policy)), 0)
+        self.assertEqual(len(enable.findall(source)), len(enable.findall(policy)))
 
     def test_idle_handoff_enables_the_async_worker_immediately(self):
         self.release.set()
@@ -223,6 +237,7 @@ class StalledDrainHandoffTests(unittest.TestCase):
         self.app._compute_inline_inference = lambda: False
         self.app._refresh_inference_policy()
         self.app._video_pipeline.set_alpha_worker_enabled.assert_called_once_with(True)
+
 
 
 if __name__ == "__main__":

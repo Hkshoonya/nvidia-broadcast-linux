@@ -18,6 +18,7 @@ gi.require_version("Gdk", "4.0")
 gi.require_version("Pango", "1.0")
 from gi.repository import Gtk, Adw, Gio, GLib, Gdk, Pango
 
+from nvbroadcast.audio.virtual_mic import flatpak_pulse_socket_requires_reopen
 from nvbroadcast.contributors import app_credit_sections
 from nvbroadcast.core.constants import APP_ID, APP_NAME, APP_SUBTITLE, VIRTUAL_CAM_DEVICE
 from nvbroadcast.core.config import save_config
@@ -36,7 +37,7 @@ from nvbroadcast.video.virtual_camera import (
     select_camera_mode,
     get_firefox_profiles, is_firefox_pipewire_disabled, set_firefox_pipewire,
 )
-from nvbroadcast.core.platform import IS_LINUX, IS_MACOS, supports_tensorrt_python
+from nvbroadcast.core.platform import IS_LINUX, IS_MACOS, running_in_flatpak, supports_tensorrt_python
 from nvbroadcast.core.resources import find_app_icon
 from nvbroadcast.core.recordings import recordings_directory, legacy_recordings_directory
 
@@ -665,6 +666,7 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
                 self._perf_label.set_text(status)
                 self._perf_label.set_tooltip_text(status or None)
                 self._refresh_eye_contact_status()
+                self._refresh_flatpak_pulse_note()
             return True
         GLib.timeout_add_seconds(1, _update_perf)
 
@@ -1334,16 +1336,27 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         self._mic_selector = DeviceSelector("Microphone")
         self._mic_selector.connect("device-changed", self._on_mic_changed)
         mic_card.append(self._mic_selector)
-        if IS_MACOS:
-            audio_note = Gtk.Label(label=(
-                "Recordings and Mic Test use the original microphone on macOS. "
-                "Processed virtual microphone output and speaker noise removal are unavailable."
-            ))
+        self._flatpak_pulse_note = None
+        if IS_MACOS or running_in_flatpak():
+            if IS_MACOS:
+                note_text = (
+                    "Recordings and Mic Test use the original microphone on macOS. "
+                    "Processed virtual microphone output and speaker noise removal are unavailable."
+                )
+            else:
+                note_text = (
+                    "Broadcast lost its connection to system audio. Once system audio is running again, "
+                    "fully quit Broadcast, then reopen it to restore the virtual microphone."
+                )
+            audio_note = Gtk.Label(label=note_text)
             audio_note.set_wrap(True)
             audio_note.set_xalign(0)
             audio_note.set_margin_start(16)
             audio_note.set_margin_end(16)
             audio_note.add_css_class("device-label")
+            if not IS_MACOS:
+                self._flatpak_pulse_note = audio_note
+                self._refresh_flatpak_pulse_note()
             mic_card.append(audio_note)
 
         # VU meter (progress bar showing mic level)
@@ -2473,6 +2486,10 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         return f"Meeting MP4 recording: {filepath}; transcription audio unverified"
 
     # --- Mic Selection ---
+    def _refresh_flatpak_pulse_note(self):
+        if self._flatpak_pulse_note is not None:
+            self._flatpak_pulse_note.set_visible(flatpak_pulse_socket_requires_reopen())
+
     def _populate_mics(self):
         try:
             mics = self._app.list_microphones()

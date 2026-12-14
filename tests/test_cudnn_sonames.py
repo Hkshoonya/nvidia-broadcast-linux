@@ -1,4 +1,6 @@
+import base64
 import csv
+import hashlib
 import os
 import tempfile
 import unittest
@@ -26,17 +28,25 @@ class CudnnVersionedSonameTests(unittest.TestCase):
         self.system_site.mkdir()
         self.record = self.make_record(self.site)
 
-    def make_record(self, site):
-        dist_info = site / "nvidia_cudnn_cu12-9.28.1.4.dist-info"
+    def make_record(self, site, *, name="nvidia-cudnn-cu12", version="9.28.1.4",
+                    libraries=None):
+        dist_info = site / f"{name.replace('-', '_')}-{version}.dist-info"
         dist_info.mkdir()
         (dist_info / "METADATA").write_text(
-            "Metadata-Version: 2.1\nName: nvidia-cudnn-cu12\nVersion: 9.28.1.4\n"
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n"
         )
         record = dist_info / "RECORD"
         with record.open("w", newline="", encoding="utf-8") as stream:
             writer = csv.writer(stream)
-            for name in self.library_names:
-                writer.writerow([f"nvidia/cudnn/lib/{name}", "", ""])
+            for name in self.library_names if libraries is None else libraries:
+                library = Path("nvidia/cudnn/lib") / name
+                file = site / library
+                if not file.exists():
+                    file.parent.mkdir(parents=True, exist_ok=True)
+                    file.write_bytes(b"\x7fELF")
+                content = file.read_bytes()
+                digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+                writer.writerow([library.as_posix(), f"sha256={digest}", len(content)])
             writer.writerow([f"{dist_info.name}/METADATA", "", ""])
             writer.writerow([f"{dist_info.name}/RECORD", "", ""])
         return record
@@ -89,6 +99,58 @@ class CudnnVersionedSonameTests(unittest.TestCase):
         )
         self.assertTrue((self.lib_dir / "libcudnn_ops.so.9.28.1").is_symlink())
         self.assertEqual(inherited_record.read_bytes(), inherited_before)
+
+    def test_overlapping_wheel_ownership_stops_before_alias_writes(self):
+        self.make_record(self.site, name="nvidia-cudnn-cu13", version="9.26.0.51")
+        original_record = self.record.read_bytes()
+        with mock.patch.object(installer.sys, "prefix", str(self.site.parent)), \
+             mock.patch.object(installer.sysconfig, "get_path", return_value=str(self.site)), \
+             mock.patch.object(metadata, "distribution", return_value=self.distribution(self.site)):
+            with self.assertRaisesRegex(RuntimeError, "nvidia-cudnn-cu13.*same cuDNN libraries"):
+                installer.prepare_cudnn_wheel()
+
+        self.assertEqual(self.record.read_bytes(), original_record)
+        self.assertEqual(sorted(path.name for path in self.lib_dir.iterdir()), sorted(self.library_names))
+
+    def test_inherited_wheel_conflict_stops_before_private_pip_install(self):
+        self.make_record(self.system_site)
+        self.make_record(self.site, name="nvidia-cudnn-cu13", version="9.26.0.51")
+        with mock.patch.object(installer.sys, "prefix", str(self.site.parent)), \
+             mock.patch.object(installer.sysconfig, "get_path", return_value=str(self.site)), \
+             mock.patch.object(metadata, "distribution", return_value=self.distribution(self.system_site)), \
+             mock.patch.object(installer, "run_pip") as pip:
+            with self.assertRaisesRegex(RuntimeError, "nvidia-cudnn-cu13.*same cuDNN libraries"):
+                installer.prepare_cudnn_wheel()
+        pip.assert_not_called()
+
+    def test_altered_or_missing_library_stops_before_alias_writes(self):
+        library = self.lib_dir / "libcudnn.so.9"
+        original_record = self.record.read_bytes()
+        for change in ("overwritten", "missing", "symlink"):
+            with self.subTest(change=change):
+                library.unlink(missing_ok=True)
+                if change == "overwritten":
+                    library.write_bytes(b"\x7fBAD")  # Same size as the original.
+                elif change == "symlink":
+                    library.symlink_to(self.lib_dir / "libcudnn_ops.so.9")
+                with mock.patch.object(installer.sys, "prefix", str(self.site.parent)), \
+                     mock.patch.object(installer.sysconfig, "get_path", return_value=str(self.site)), \
+                     mock.patch.object(metadata, "distribution", return_value=self.distribution(self.site)):
+                    with self.assertRaisesRegex(RuntimeError, "libcudnn.so.9.*wheel RECORD"):
+                        installer.prepare_cudnn_wheel()
+                self.assertEqual(self.record.read_bytes(), original_record)
+                self.assertFalse((self.lib_dir / "libcudnn.so.9.28.1").exists())
+
+    def test_unrelated_wheels_do_not_prevent_local_aliases(self):
+        self.make_record(self.system_site, name="nvidia-cudnn-cu13", version="9.26.0.51")
+        self.make_record(self.site, name="nvidia-cudnn-cu11", version="8.9.7.29",
+                         libraries=("libcudnn.so.8",))
+        with mock.patch.object(installer.sys, "prefix", str(self.site.parent)), \
+             mock.patch.object(installer.sysconfig, "get_path", return_value=str(self.site)), \
+             mock.patch.object(metadata, "distribution", return_value=self.distribution(self.site)):
+            installer.prepare_cudnn_wheel()
+
+        self.assertTrue((self.lib_dir / "libcudnn.so.9.28.1").is_symlink())
 
     def test_cuda_install_prepares_cudnn_before_probe(self):
         source = Path(installer.__file__).read_text()

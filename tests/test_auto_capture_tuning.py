@@ -1,9 +1,11 @@
+import threading
 import unittest
 from unittest import mock
 from types import SimpleNamespace
 
 from nvbroadcast.app import NVBroadcastApp
 from nvbroadcast.core.config import AppConfig
+from nvbroadcast.video.pipeline import VideoPipeline
 
 
 class AutoCaptureTuningTests(unittest.TestCase):
@@ -106,6 +108,77 @@ class AutoCaptureTuningTests(unittest.TestCase):
         app._video_effects = SimpleNamespace(enabled=True, mode="blur")
 
         self.assertFalse(app._compute_inline_inference())
+
+    @mock.patch("nvbroadcast.app.save_config")
+    def test_cuda_fast_refreshes_alpha_policy_when_background_mode_changes(self, _save):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        app.config.performance_profile = "performance"
+        app.config.compositing = "cupy"
+        app.config.use_tensorrt = False
+        app.config.use_fused_kernel = True
+        app._video_effects = SimpleNamespace(enabled=True, mode="blur")
+        app._video_pipeline = VideoPipeline()
+        app._refresh_inference_policy()
+
+        for mode, inline in (("replace", True), ("remove", False), ("blur", False)):
+            with self.subTest(mode=mode):
+                app.set_bg_mode(mode)
+                self.assertEqual(app.config.video.background_mode, mode)
+                self.assertEqual(app._inline_inference, inline)
+                self.assertEqual(app._video_pipeline._alpha_worker_enabled, not inline)
+
+    def test_switch_to_inline_uses_cached_matte_until_worker_finishes(self):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        app.config.performance_profile = "performance"
+        app._video_pipeline = pipeline = VideoPipeline()
+        app._perf_monitor = mock.Mock()
+        app._mirror = False
+        app._autoframe = app._beautifier = app._eye_contact = app._relighter = (
+            SimpleNamespace(enabled=False)
+        )
+        app._video_effects = SimpleNamespace(
+            enabled=True,
+            gpu_output_eligible=lambda: True,
+            last_output_face_overlay=(False, False),
+            set_fused_face_overlay=mock.Mock(),
+            process_frame_array=mock.Mock(side_effect=lambda frame, *args, **kwargs: frame),
+            composite_only_array=mock.Mock(side_effect=lambda frame, *args, **kwargs: frame),
+        )
+        started = threading.Event()
+        finish = threading.Event()
+
+        def update_alpha(_frame, _width, _height):
+            started.set()
+            finish.wait(3)
+
+        pipeline.set_alpha_callback(update_alpha)
+        app._refresh_inference_policy()
+        frame = bytes(16)
+        try:
+            pipeline._submit_alpha_frame(frame, 2, 2)
+            self.assertTrue(started.wait(1))
+            for profile in ("max_quality", "performance", "max_quality"):
+                app.config.performance_profile = profile
+                app._refresh_inference_policy()
+
+            self.assertEqual(app._gpu_frame_plan(), (True, False, False))
+            self.assertEqual(app._process_frame(frame, 2, 2), frame)
+            app._video_effects.composite_only_array.assert_called_once()
+            app._video_effects.process_frame_array.assert_not_called()
+
+            finish.set()
+            with pipeline._alpha_condition:
+                self.assertTrue(pipeline._alpha_condition.wait_for(
+                    lambda: not pipeline._effects_busy, timeout=1,
+                ))
+            self.assertEqual(app._gpu_frame_plan(), (True, False, True))
+            self.assertEqual(app._process_frame(frame, 2, 2), frame)
+            app._video_effects.process_frame_array.assert_called_once()
+        finally:
+            finish.set()
+            pipeline._stop_alpha_worker()
 
     def test_cpu_focus_auto_modes_avoid_gpu_ladder(self):
         app = NVBroadcastApp.__new__(NVBroadcastApp)

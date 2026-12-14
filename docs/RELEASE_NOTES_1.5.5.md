@@ -1,11 +1,9 @@
 # NV Broadcast v1.5.5
 
-**Release preparation — not published.** Version metadata and release notes
-are prepared; the final source, package identities, Store revisions and release
-acceptance still need their own recorded verification.
-[v1.5.4](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.4)
-remains the current public release, with its frozen artifacts and verification
-record intact.
+**Published December 11, 2026.** Download the DEB, signed RPM or notarized
+Apple Silicon PKG from [GitHub Releases](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.5).
+The [Snap Store stable channel](https://snapcraft.io/nvbroadcast) carries
+revision 194 on amd64 and 193 on arm64.
 
 This maintenance update focuses on responsive startup, reduced processing
 overhead, capture timing and clearer camera/face-effect recovery. The ordinary
@@ -291,7 +289,22 @@ The source tree also contains explicitly opted-in development work:
   requires its own activation and credential qualification
   ([promotion policy](SNAP_EDGE_PROMOTION.md)).
 
-## Verification still to record for this release
+## Published package verification
+
+The [native package workflow](https://github.com/Hkshoonya/nvidia-broadcast-linux/actions/runs/47709359586)
+built and attested the artifacts from the v1.5.5 tag, signed the RPM, and signed
+and notarized the Apple Silicon PKG. The public artifacts match the reviewed
+SHA-256 digests. See [how to verify a download](RELEASE_VERIFICATION.md).
+
+The [Snap promotion workflow](https://github.com/Hkshoonya/nvidia-broadcast-linux/actions/runs/48869231435)
+verified and promoted the reviewed candidate revisions. Fresh
+[stable Store checks](https://github.com/Hkshoonya/nvidia-broadcast-linux/actions/runs/48869780486)
+passed for both architectures. Physical camera and microphone capture on Linux
+ARM64 and listening to spoken recordings from the exact native Linux DEB and
+RPM remain outstanding. The [release tracking PR](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/224)
+records candidate tests and their scope.
+
+## Preview and candidate verification
 
 Source tests and prior package checks retain their exact original scope. The
 installed v1.5.4 Snap revision 192 and earlier Mac/device acceptance are
@@ -319,10 +332,7 @@ Relighting enabled. CPU, CUDA on the RTX 5070, and CuPy also passed on x15.
 [#211](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/211)
 
 Pre-tag workflows checked the candidate source, dependency resolution, package
-contents, CPU inference, and generated recording. See the
-[release tracking PR](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/224)
-for the exact commit, artifact digests, and installed test results. Record
-physical device and package-specific acceptance there before publication.
+contents, CPU inference, and generated recording.
 Both real MediaPipe face models initialized and ran on public fixtures in the
 installed x15 Snap. The notarized macOS rehearsal with the same application code
 passed a physical camera preview and spoken recording check on an M2 Mac.
