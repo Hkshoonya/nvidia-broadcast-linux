@@ -937,8 +937,10 @@ class BackgroundOverlayTests(unittest.TestCase):
         threading.Thread(target=inference, daemon=True).start()
         self.assertTrue(held.wait(1))
         result = []
+        # The capture route check; gpu_output_eligible() rechecks under the
+        # lock right before compositing.
         checker = threading.Thread(
-            target=lambda: result.append(effects.gpu_output_eligible()), daemon=True)
+            target=lambda: result.append(effects.can_route_gpu_output()), daemon=True)
         with mock.patch.object(self.effects_module, "_get_fused_kernel",
                                return_value=object()):
             started = time.monotonic()
@@ -948,16 +950,16 @@ class BackgroundOverlayTests(unittest.TestCase):
         self.assertLess(time.monotonic() - started, 0.5)
         return result[0]
 
-    def test_eligibility_never_waits_for_inference_in_replace_mode(self):
+    def test_capture_route_never_waits_for_inference_in_replace_mode(self):
         effects = self._eligibility_effects("replace")
         self.assertFalse(self._check_while_inference_holds_the_lock(effects))
         effects._backend.session.get_providers.assert_not_called()
 
-    def test_eligibility_never_waits_for_inference_in_blur_mode(self):
+    def test_capture_route_never_waits_for_inference_in_blur_mode(self):
         effects = self._eligibility_effects("blur")
         self.assertTrue(self._check_while_inference_holds_the_lock(effects))
 
-    def test_eligibility_still_honors_an_engine_reload(self):
+    def test_capture_route_still_honors_an_engine_reload(self):
         effects = self._eligibility_effects("blur")
         effects._engine_reload_in_progress = True
         self.assertFalse(self._check_while_inference_holds_the_lock(effects))
