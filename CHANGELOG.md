@@ -59,7 +59,8 @@
   is used. If a stalled stage job outlives the bounded drain at Start, Stop
   or the switch to the async alpha worker, the matte reset and the async
   worker wait for it, and every frame path skips inference meanwhile without
-  blocking the capture thread.
+  blocking the capture thread. Quit no longer waits for a stalled inference
+  job; the effects it uses are released when it finishes.
   Several full-frame matte steps also avoid redundant temporaries with
   bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
   the serial path.
