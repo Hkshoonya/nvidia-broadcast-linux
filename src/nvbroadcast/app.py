@@ -1595,7 +1595,9 @@ class NVBroadcastApp(Adw.Application):
             not face_fx
             and not self._autoframe.enabled
             and self._video_effects.enabled
-            and self._video_effects.gpu_output_eligible()
+            # Capture must reach the stage retirement gate before the GPU
+            # compositor takes the model lock.
+            and self._video_effects.can_route_gpu_output()
         )
         return gpu_pure, self._mirror, self._should_infer_inline()
 

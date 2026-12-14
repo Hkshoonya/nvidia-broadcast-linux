@@ -1871,7 +1871,7 @@ class DirectGpuInferenceGateTests(unittest.TestCase):
         app._inference_stage = PipelinedInferenceStage(lambda frame, _w, _h: frame)
         self.addCleanup(app._inference_stage.shutdown)
         app._inline_inference = True
-        app._video_effects = SimpleNamespace(enabled=True, gpu_output_eligible=lambda: True)
+        app._video_effects = SimpleNamespace(enabled=True, can_route_gpu_output=lambda: True)
         app._eye_contact = SimpleNamespace(enabled=True, reset_status=mock.Mock())
         app._beautifier = SimpleNamespace(enabled=False)
         app._relighter = SimpleNamespace(enabled=False)

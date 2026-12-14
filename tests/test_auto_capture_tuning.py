@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import unittest
 from unittest import mock
@@ -5,6 +6,7 @@ from types import SimpleNamespace
 
 from nvbroadcast.app import NVBroadcastApp
 from nvbroadcast.core.config import AppConfig
+from nvbroadcast.video.effects import VideoEffects
 from nvbroadcast.video.pipeline import VideoPipeline
 
 
@@ -140,7 +142,7 @@ class AutoCaptureTuningTests(unittest.TestCase):
         )
         app._video_effects = SimpleNamespace(
             enabled=True,
-            gpu_output_eligible=lambda: True,
+            can_route_gpu_output=lambda: True,
             last_output_face_overlay=(False, False),
             set_fused_face_overlay=mock.Mock(),
             process_frame_array=mock.Mock(side_effect=lambda frame, *args, **kwargs: frame),
@@ -179,6 +181,41 @@ class AutoCaptureTuningTests(unittest.TestCase):
         finally:
             finish.set()
             pipeline._stop_alpha_worker()
+
+    def test_capture_routes_while_inference_owns_the_model_lock(self):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app._video_pipeline = None
+        app._inline_inference = True
+        app._mirror = False
+        app._beautifier = app._eye_contact = app._relighter = app._autoframe = (
+            SimpleNamespace(enabled=False)
+        )
+        app._video_effects = effects = VideoEffects()
+        effects._compositing = "cupy"
+        effects._cupy = object()
+        effects._use_fused_kernel = True
+        effects._bg_removal_enabled = True
+        effects._initialized = True
+        session = SimpleNamespace(get_providers=mock.Mock())
+        effects._backend = SimpleNamespace(session=session)
+
+        with (
+            mock.patch("nvbroadcast.video.effects._get_fused_kernel", return_value=object()),
+            ThreadPoolExecutor(max_workers=1) as capture,
+            effects._lock,
+        ):
+            for mode, provider, direct in (
+                ("replace", "CUDAExecutionProvider", False),
+                ("blur", "CUDAExecutionProvider", True),
+                ("blur", "CPUExecutionProvider", False),
+            ):
+                with self.subTest(mode=mode, provider=provider):
+                    effects._bg_mode = mode
+                    session.get_providers.return_value = [provider]
+                    route = capture.submit(app._gpu_frame_plan).result(timeout=1)
+                    self.assertEqual(route, (direct, False, True))
+                    if mode == "replace":
+                        session.get_providers.assert_not_called()
 
     def test_cpu_focus_auto_modes_avoid_gpu_ladder(self):
         app = NVBroadcastApp.__new__(NVBroadcastApp)

@@ -3837,29 +3837,34 @@ class VideoEffects:
     # Every entry point returns None when the frame can't stay on-device;
     # the caller then falls back to the CPU path for that frame.
 
-    def gpu_output_eligible(self) -> bool:
-        """Whether the device-resident composite path can currently run."""
-        with self._lock:
-            if self._engine_reload_in_progress:
-                return False
-            backend = self._backend
-            session = getattr(backend, "session", None)
-            try:
-                providers = session.get_providers() if session is not None else ()
-            except Exception:
-                providers = ()
-            has_gpu_provider = any(
+    def can_route_gpu_output(self) -> bool:
+        """Check the capture route without waiting for model inference."""
+        if (
+            self._engine_reload_in_progress
+            or not self._bg_removal_enabled
+            or not self._initialized
+            or not self._gpu_matte_eligible()
+        ):
+            return False
+        # ONNX Runtime keeps provider names as session metadata. The local
+        # reference keeps the session alive if the backend is swapped.
+        session = getattr(self._backend, "session", None)
+        try:
+            providers = session.get_providers() if session is not None else ()
+        except Exception:
+            return False
+        return (
+            any(
                 provider in ("CUDAExecutionProvider", "TensorrtExecutionProvider")
                 for provider in providers
             )
-        return (
-            self._bg_removal_enabled
-            and self._initialized
-            and self._compositing in ("cupy", "gstreamer_gl")
-            and self._gpu_matte_eligible()
-            and has_gpu_provider
             and _get_fused_kernel() is not None
         )
+
+    def gpu_output_eligible(self) -> bool:
+        """Recheck device-resident eligibility before compositing."""
+        with self._lock:
+            return self.can_route_gpu_output()
 
     def _store_final_matte_gpu(self, alpha, width: int, height: int,
                                matte_version: int | None):
