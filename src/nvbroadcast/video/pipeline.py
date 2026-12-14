@@ -2225,7 +2225,11 @@ class VideoPipeline:
 
         try:
             if self._recording:
-                self.stop_recording()
+                self.stop_recording(wait=False)
+            # Rec may already have queued EOS on the background thread.
+            # Give that writer the same bounded wait before the app exits.
+            if self._recording_finalizing and not self.wait_for_recording_finalization():
+                print("[NV Broadcast] Recording did not finalize before shutdown", flush=True)
 
             self._close_macos_virtual_camera()
 

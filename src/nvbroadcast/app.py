@@ -3794,8 +3794,8 @@ class NVBroadcastApp(Adw.Application):
         if self._speaker_monitor:
             self._speaker_monitor.stop()
         self._transcriber.cleanup()
-        # Never block Quit on a stalled inference job: the effects it uses
-        # are released by its worker once it finishes.
+        # Bound the wait for inference before returning from GTK.
+        # The stage defers effects cleanup until the worker releases them.
         if not self._inference_stage.shutdown(then=self._video_effects.cleanup):
             # Checked by main() once GTK returns, to exit without waiting.
             self._inference_job_running_at_quit = True

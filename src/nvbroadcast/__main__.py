@@ -88,8 +88,8 @@ def _exit_beside_running_job(status) -> None:
 
     Normal interpreter shutdown would tear down modules and objects that the
     job's worker thread may still be using (the ONNX Runtime session, CUDA
-    buffers). Settings and pipelines are already saved and stopped, so flush
-    the output and exit without that teardown; the OS releases the rest.
+    buffers). Application shutdown has already saved settings and run pipeline
+    teardown. Flush the output and let the OS release the remaining resources.
     """
     for stream in (sys.stdout, sys.stderr):
         try:

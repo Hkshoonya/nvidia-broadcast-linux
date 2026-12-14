@@ -1639,6 +1639,36 @@ assert span_difference < Gst.SECOND // 2, decoded
         self.assertTrue(pipeline._recording_finalize_done.wait(1))
         self.assertFalse(pipeline.recording_finalizing)
 
+    def test_shutdown_waits_for_recording_already_finalizing(self):
+        pipeline = VideoPipeline()
+        recording = mock.Mock()
+        release_eos = threading.Event()
+        recording.send_event.side_effect = lambda _event: release_eos.wait(5)
+        recording.get_bus().timed_pop_filtered.return_value = mock.Mock(
+            type=Gst.MessageType.EOS
+        )
+        pipeline._recording = True
+        pipeline._recording_pipeline = recording
+        wait_for_finalization = pipeline.wait_for_recording_finalization
+
+        def finish_during_shutdown():
+            release_eos.set()
+            return wait_for_finalization()
+
+        try:
+            pipeline.stop_recording(wait=False)
+            self.assertTrue(pipeline.recording_finalizing)
+            with mock.patch.object(
+                pipeline, "wait_for_recording_finalization",
+                side_effect=finish_during_shutdown,
+            ):
+                pipeline.shutdown_sync()
+            self.assertTrue(pipeline._recording_finalize_success)
+            recording.set_state.assert_called_once_with(Gst.State.NULL)
+        finally:
+            release_eos.set()
+            pipeline._recording_finalize_done.wait(1)
+
     def test_runtime_error_blocks_restart_until_cleanup_completes(self):
         pipeline = VideoPipeline()
         recording = mock.Mock()
