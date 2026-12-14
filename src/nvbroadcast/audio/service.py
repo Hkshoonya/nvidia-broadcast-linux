@@ -10,11 +10,12 @@ import base64
 import json
 import os
 import signal
+import socket
 import sys
 import threading
 import time
 
-from nvbroadcast.audio.pipeline import AudioPipeline
+from nvbroadcast.audio.pipeline import AudioPipeline, _INTENSITY_PACKET
 from nvbroadcast.audio.virtual_mic import create_virtual_mic, pulse_capture_source_available
 from nvbroadcast.audio.voice_fx import VoiceFXSettings
 
@@ -70,9 +71,25 @@ def _start_ready(pipeline, stop_event, requested):
     return False
 
 
+def _read_intensity(control: socket.socket) -> float | None:
+    """Return the latest valid update without delaying the recovery loop."""
+    intensity = None
+    for _ in range(16):
+        try:
+            update = control.recv(_INTENSITY_PACKET.size + 1, socket.MSG_DONTWAIT)
+        except OSError:
+            break
+        if len(update) == _INTENSITY_PACKET.size:
+            (value,) = _INTENSITY_PACKET.unpack(update)
+            if 0 <= value <= 1:
+                intensity = value
+    return intensity
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run the isolated nvbroadcast audio worker")
     parser.add_argument("--state-b64", required=True, help="Base64-encoded JSON pipeline state")
+    parser.add_argument("--intensity-fd", type=int, help=argparse.SUPPRESS)
     parser.add_argument(
         "--parent-pid",
         type=int,
@@ -95,13 +112,23 @@ def main(argv: list[str] | None = None) -> int:
     state = _decode_state(args.state_b64)
     selected_source = state.get("mic_device", "")
     retry_delay = 0.5
-    try:
-        pipeline = _build_pipeline(state)
-    except Exception as exc:
-        print(f"[NV Broadcast] Audio helper could not build capture: {exc}", file=sys.stderr, flush=True)
-        return 1
 
+    control = None
+    pipeline = None
     try:
+        if args.intensity_fd is not None:
+            try:
+                control = socket.socket(fileno=args.intensity_fd)
+                control.set_inheritable(False)
+            except OSError:
+                if control is not None:
+                    control.close()
+                    control = None
+        try:
+            pipeline = _build_pipeline(state)
+        except Exception as exc:
+            print(f"[NV Broadcast] Audio helper could not build capture: {exc}", file=sys.stderr, flush=True)
+            return 1
         if pipeline.uses_pulse_transport and selected_source.isdigit():
             print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", file=sys.stderr, flush=True)
             return 1
@@ -116,6 +143,10 @@ def main(argv: list[str] | None = None) -> int:
         retry_at = time.monotonic() + retry_delay
 
         while not stop_event.wait(0.2) and requested():
+            if control is not None:
+                intensity = _read_intensity(control)
+                if intensity is not None:
+                    pipeline.effects.intensity = intensity
             if ready:
                 if pipeline.pulse_transport_failed():
                     print("[NV Broadcast] Pulse audio disconnected; waiting to recover", flush=True)
@@ -147,7 +178,10 @@ def main(argv: list[str] | None = None) -> int:
                 retry_delay = min(retry_delay * 2, 4.0)
                 retry_at = time.monotonic() + retry_delay
     finally:
-        pipeline.stop()
+        if control is not None:
+            control.close()
+        if pipeline is not None:
+            pipeline.stop()
     return 0
 
 
