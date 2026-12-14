@@ -58,7 +58,7 @@ class AppAudioPolicyTests(unittest.TestCase):
     @mock.patch("nvbroadcast.app.save_config")
     @mock.patch("nvbroadcast.app.GLib.source_remove")
     @mock.patch("nvbroadcast.app.GLib.timeout_add", side_effect=[10, 11, 12])
-    def test_noise_intensity_restarts_helper_once_after_slider_settles(
+    def test_noise_intensity_updates_helper_once_after_slider_settles(
         self, timeout_add, source_remove, save_config
     ):
         app = NVBroadcastApp.__new__(NVBroadcastApp)
@@ -73,11 +73,12 @@ class AppAudioPolicyTests(unittest.TestCase):
         save_config.assert_called_with(app.config)
         self.assertEqual(source_remove.call_args_list, [mock.call(10), mock.call(11)])
         self.assertEqual([call.args[0] for call in timeout_add.call_args_list], [400, 400, 400])
-        pipeline.restart_helper.assert_not_called()
+        pipeline.apply_live_noise_intensity.assert_not_called()
 
         self.assertFalse(timeout_add.call_args.args[1]())
 
-        pipeline.restart_helper.assert_called_once_with()
+        pipeline.apply_live_noise_intensity.assert_called_once_with()
+        pipeline.restart_helper.assert_not_called()
         self.assertEqual(app._noise_intensity_restart_source_id, 0)
         self.assertEqual(source_remove.call_count, 2)
 

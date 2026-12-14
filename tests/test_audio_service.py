@@ -1,6 +1,9 @@
 import base64
 import itertools
 import json
+import os
+import socket
+import struct
 import unittest
 from unittest import mock
 
@@ -8,6 +11,16 @@ from nvbroadcast.audio import service
 
 
 class AudioServiceTests(unittest.TestCase):
+    def test_live_control_uses_latest_valid_intensity_and_ignores_bad_packets(self):
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        with sender, receiver:
+            for value in (0.15, 0.35, float("nan"), float("inf"), -0.1, 1.1):
+                sender.send(struct.pack("!d", value))
+            sender.send(b"short")
+            sender.send(struct.pack("!d", 0.9) + b"extra")
+            self.assertEqual(service._read_intensity(receiver), 0.35)
+            self.assertIsNone(service._read_intensity(receiver))
+
     def test_service_stops_when_parent_pid_changes(self):
         state = base64.urlsafe_b64encode(
             json.dumps({"sample_rate": 48000}).encode("utf-8")
@@ -42,14 +55,27 @@ class AudioServiceTests(unittest.TestCase):
         event = mock.Mock()
         event.is_set.return_value = False
         event.wait.side_effect = [False, False, False, True]
-        with mock.patch.object(service, "_build_pipeline", return_value=pipeline), \
-             mock.patch.object(service.threading, "Event", return_value=event), \
-             mock.patch.object(service.time, "monotonic", side_effect=itertools.count()), \
-             mock.patch.object(service, "pulse_capture_source_available", side_effect=[False, True]) as available, \
-             mock.patch.object(service, "create_virtual_mic", return_value=True) as create:
-            rc = service.main(["--state-b64", state])
+        sender, receiver = socket.socketpair(type=socket.SOCK_DGRAM)
+        with sender, receiver:
+            sender.send(struct.pack("!d", 0.45))
+            descriptor = receiver.detach()
+            os.set_inheritable(descriptor, True)
+
+            def build_pipeline(_state):
+                self.assertFalse(os.get_inheritable(descriptor))
+                return pipeline
+
+            with mock.patch.object(service, "_build_pipeline", side_effect=build_pipeline), \
+                 mock.patch.object(service.threading, "Event", return_value=event), \
+                 mock.patch.object(service.time, "monotonic", side_effect=itertools.count()), \
+                 mock.patch.object(service, "pulse_capture_source_available", side_effect=[False, True]) as available, \
+                 mock.patch.object(service, "create_virtual_mic", return_value=True) as create:
+                rc = service.main(["--state-b64", state, "--intensity-fd", str(descriptor)])
 
         self.assertEqual(rc, 0)
+        self.assertEqual(pipeline.effects.intensity, 0.45)
+        with self.assertRaises(OSError):
+            os.fstat(descriptor)
         self.assertEqual(available.call_args_list, [mock.call("physical-microphone")] * 2)
         create.assert_called_once_with(should_continue=mock.ANY)
         pipeline.build.assert_called_once_with()

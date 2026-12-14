@@ -3477,7 +3477,8 @@ class NVBroadcastApp(Adw.Application):
 
     def _apply_noise_intensity_to_helper(self):
         self._noise_intensity_restart_source_id = 0
-        self._restart_audio_pipeline_for_live_settings()
+        if self._audio_pipeline is not None:
+            self._audio_pipeline.apply_live_noise_intensity()
         return GLib.SOURCE_REMOVE
 
     def _apply_voice_fx_settings_from_config(self, pipeline=None):
