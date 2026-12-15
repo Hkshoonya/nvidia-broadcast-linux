@@ -45,5 +45,39 @@ class PerfMonitorTests(unittest.TestCase):
         self.assertEqual(monitor.gpu_temp, 55)
 
 
+    def test_fps_drops_to_zero_when_frames_stop(self):
+        monitor = PerfMonitor()
+        clock = [10.0]
+        with patch(
+            "nvbroadcast.video.perf_monitor.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            monitor._last_fps_time = clock[0]
+            for _ in range(30):
+                clock[0] += 1 / 30
+                monitor.tick()
+            self.assertAlmostEqual(monitor.fps, 30.0, delta=1.0)
+            clock[0] += PerfMonitor.STALE_AFTER_SECONDS + 0.1
+            self.assertEqual(monitor.fps, 0.0)
+            self.assertTrue(monitor.format_status().startswith("0 fps"))
+
+    def test_rate_after_a_gap_is_not_averaged_over_the_gap(self):
+        monitor = PerfMonitor()
+        clock = [10.0]
+        with patch(
+            "nvbroadcast.video.perf_monitor.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            monitor._last_fps_time = clock[0]
+            for _ in range(15):
+                clock[0] += 1 / 30
+                monitor.tick()
+            clock[0] += 5.0
+            for _ in range(31):
+                monitor.tick()
+                clock[0] += 1 / 30
+            self.assertAlmostEqual(monitor.fps, 30.0, delta=1.5)
+
+
 if __name__ == "__main__":
     unittest.main()
