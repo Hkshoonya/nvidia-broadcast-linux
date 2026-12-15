@@ -38,6 +38,13 @@ from nvbroadcast.audio.source_probe import audio_source_target, probe_audio_sour
 # Formats cudaconvert handles reliably for the up/convert/download segment.
 _CUDA_SAFE_FORMATS = {"YUY2", "UYVY", "NV12", "I420", "BGRA", "RGBA"}
 _CURRENT_CAPTURE = object()
+# Seconds to wait before each retry when another process still holds the
+# camera. A different pixel format or frame path cannot free the device.
+_CAMERA_BUSY_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
+# Webcams can send a few unreadable MJPEG frames right after the stream
+# starts. GPU decode failures in this window are skipped, not counted
+# toward the three strikes that demote GPU JPEG decode.
+_GPU_JPEG_STARTUP_GRACE_FRAMES = 10
 
 
 @dataclass(frozen=True)
@@ -53,6 +60,10 @@ class _GpuPathFatal(RuntimeError):
     """A GPU frame path failure that cannot succeed on retry (for example a
     caps negotiation the processor does not support). Demotes immediately
     instead of burning the 3-strike transient budget on frozen frames."""
+
+
+class _GpuJpegStartupFrame(RuntimeError):
+    """A JPEG frame the GPU decoder rejected during stream start-up."""
 
 
 class VideoPipeline:
@@ -84,6 +95,9 @@ class VideoPipeline:
         self._capture_candidate_index = 0
         self._capture_retry_pending = False
         self._capture_started = False
+        self._camera_busy_retries = 0
+        self._camera_busy_retry_at = 0.0
+        self._gpu_jpeg_startup_grace = _GPU_JPEG_STARTUP_GRACE_FRAMES
         self._capture_generation = 0
         self._capture_error_reported_generation = None
         self._capture_cache_key: tuple[str, int, int, int] | None = None
@@ -326,6 +340,8 @@ class VideoPipeline:
         self._capture_candidate_index = 0
         self._capture_retry_pending = False
         self._capture_started = False
+        self._camera_busy_retries = 0
+        self._camera_busy_retry_at = 0.0
         self._capture_cache_key = capture_key
         from nvbroadcast.core.platform import IS_MACOS
         if IS_MACOS:
@@ -353,6 +369,7 @@ class VideoPipeline:
         if self._capture_started:
             return
         self._capture_started = True
+        self._camera_busy_retries = 0
         key = self._capture_cache_key
         if key is None:
             return
@@ -537,6 +554,9 @@ class VideoPipeline:
                 print("[NV Broadcast] Capture idle state change failed", flush=True)
                 return self._capture_idle
             self._capture_idle = idle
+            if not idle:
+                # The camera restarts its stream on resume.
+                self._gpu_jpeg_startup_grace = _GPU_JPEG_STARTUP_GRACE_FRAMES
             print(f"[NV Broadcast] Capture {'idled (power save)' if idle else 'resumed'}",
                   flush=True)
         except Exception as e:
@@ -620,6 +640,7 @@ class VideoPipeline:
             self._rebuild_source_id = 0
         self._rebuild_pending = False
         self._capture_retry_pending = False
+        self._camera_busy_retry_at = 0.0
 
     def _setup_macos_virtual_camera(self) -> None:
         """Open the supported OBS virtual-camera backend on macOS."""
@@ -701,6 +722,7 @@ class VideoPipeline:
         self._capture_generation += 1
         generation = self._capture_generation
         self._capture_started = False
+        self._gpu_jpeg_startup_grace = _GPU_JPEG_STARTUP_GRACE_FRAMES
 
         tee_branch = ""
         if vcam_enabled and not IS_MACOS:
@@ -753,6 +775,7 @@ class VideoPipeline:
         self._capture_generation += 1
         generation = self._capture_generation
         self._capture_started = False
+        self._gpu_jpeg_startup_grace = _GPU_JPEG_STARTUP_GRACE_FRAMES
 
         camera_src = get_gst_camera_caps(
             self._source_device, self._width, self._height, self._fps,
@@ -1107,7 +1130,15 @@ class VideoPipeline:
                     return Gst.FlowReturn.OK
                 try:
                     if is_jpeg:
-                        proc.ingest_jpeg(info.data)
+                        grace = self._gpu_jpeg_startup_grace
+                        if grace > 0:
+                            self._gpu_jpeg_startup_grace = grace - 1
+                        try:
+                            proc.ingest_jpeg(info.data)
+                        except Exception as exc:
+                            if grace > 0:
+                                raise _GpuJpegStartupFrame(str(exc)) from exc
+                            raise
                     else:
                         proc.ingest(info.data)
                 finally:
@@ -1178,6 +1209,16 @@ class VideoPipeline:
                     appsrc.emit("push-buffer", vcam_buf)
 
                 self._gpu_path_errors = 0
+                return Gst.FlowReturn.OK
+            except _GpuJpegStartupFrame as e:
+                print("[NV Broadcast] Skipped unreadable camera frame at "
+                      f"stream start: {e}", flush=True)
+                if negotiated_size is not None:
+                    try:
+                        self._replay_last_yuy2(
+                            negotiated_size, buf_pts, buf_duration)
+                    except Exception:
+                        pass
                 return Gst.FlowReturn.OK
             except Exception as e:
                 if isinstance(e, _GpuPathFatal):
@@ -2021,7 +2062,13 @@ class VideoPipeline:
         if not self._teardown_done:
             return True
 
+        # A busy camera is retried after a delay, with the failed capture
+        # already torn down so nothing of ours holds a device meanwhile.
+        if time.monotonic() < self._camera_busy_retry_at:
+            return True
+
         self._rebuild_source_id = 0
+        self._camera_busy_retry_at = 0.0
         try:
             self._capture_retry_pending = False
             self._capture_started = False
@@ -2291,6 +2338,36 @@ class VideoPipeline:
             and getattr(msg, "src", None) == camera_source
             and not self._capture_started
         )
+        camera_busy = source_failed_during_startup and err.matches(
+            Gst.resource_error_quark(), Gst.ResourceError.BUSY
+        )
+        if camera_busy and not self._capture_retry_pending:
+            # Another process holds the device. Retry the same mode; the
+            # format and frame-path fallbacks below cannot help with that.
+            attempt = self._camera_busy_retries
+            if attempt < len(_CAMERA_BUSY_RETRY_DELAYS):
+                delay = _CAMERA_BUSY_RETRY_DELAYS[attempt]
+                self._camera_busy_retries = attempt + 1
+                self._camera_busy_retry_at = time.monotonic() + delay
+                self._capture_retry_pending = True
+                print(
+                    f"[NV Broadcast] Camera {self._source_device} is busy; "
+                    f"retrying in {delay:g}s "
+                    f"({attempt + 1}/{len(_CAMERA_BUSY_RETRY_DELAYS)})",
+                    flush=True,
+                )
+                self._queue_rebuild()
+                return
+            print(f"[NV Broadcast] Capture error: {err.message}", flush=True)
+            print(
+                "[NV Broadcast] Camera still busy after "
+                f"{len(_CAMERA_BUSY_RETRY_DELAYS)} retries; another "
+                "application is using it",
+                flush=True,
+            )
+            self._fail_capture(err.message)
+            return
+
         next_index = self._capture_candidate_index + 1
         if (
             source_failed_during_startup
