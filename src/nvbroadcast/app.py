@@ -10,6 +10,7 @@ minimizes to background on close. Browser picks up virtual camera automatically.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -121,6 +122,23 @@ _MODE_QUALITY_PRESETS = {
     "cpu_light": "performance",
     "cpu_low": "performance",
 }
+
+
+_SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _add_unix_signal_handler(signum: int, callback) -> int:
+    """Run callback(signum) on the GLib main loop when signum arrives.
+
+    GLib 2.80+ moved the API to GLibUnix and deprecated
+    GLib.unix_signal_add; older distributions only have the latter.
+    """
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+    except (ImportError, ValueError):
+        return GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, callback, signum)
+    return GLibUnix.signal_add(GLib.PRIORITY_HIGH, signum, callback, signum)
 
 
 class NVBroadcastApp(Adw.Application):
@@ -240,6 +258,7 @@ class NVBroadcastApp(Adw.Application):
     def do_startup(self):
         startup_trace.mark("do_startup begin")
         Adw.Application.do_startup(self)
+        self._install_shutdown_signal_handlers()
         self._register_global_hotkeys()
         Gst.init([])
         startup_trace.mark("Gst.init done")
@@ -279,6 +298,31 @@ class NVBroadcastApp(Adw.Application):
                 print("[NV Broadcast] Camera power save: v4l2 events "
                       "unavailable, falling back to fuser", flush=True)
         startup_trace.mark("do_startup end (virtual camera ready)")
+
+    def _install_shutdown_signal_handlers(self) -> None:
+        """Quit cleanly on SIGTERM/SIGINT instead of dying mid-frame.
+
+        systemd, session logout and `kill` send SIGTERM. Python's default
+        action ends the process at once, so do_shutdown() never ran: no
+        final config save and no orderly pipeline, recording, tray or
+        audio-helper teardown. Quitting through the main loop runs it.
+        """
+        for signum in _SHUTDOWN_SIGNALS:
+            try:
+                _add_unix_signal_handler(signum, self._quit_from_signal)
+            except Exception as exc:
+                print(
+                    f"[NV Broadcast] Could not handle signal {signum}: {exc}",
+                    flush=True,
+                )
+
+    def _quit_from_signal(self, signum: int) -> bool:
+        name = signal.Signals(signum).name
+        print(f"[NV Broadcast] {name} received; shutting down", flush=True)
+        self.quit()
+        # One-shot: a second signal falls back to the default action, so a
+        # shutdown that hangs can still be ended the usual way.
+        return GLib.SOURCE_REMOVE
 
     def _preferred_vcam_device(self) -> str | None:
         if not IS_LINUX:
