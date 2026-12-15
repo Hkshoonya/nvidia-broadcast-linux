@@ -7,9 +7,15 @@ regressions never open a camera, initialize a model, or require a display.
 import ast
 from pathlib import Path
 import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest import mock
+
+from nvbroadcast.video.pipeline import (
+    _CAMERA_BUSY_RETRY_DELAYS,
+    _GPU_JPEG_STARTUP_GRACE_FRAMES,
+)
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,9 +44,15 @@ class CaptureErrorStateTests(unittest.TestCase):
             idle_add=mock.Mock(return_value=92),
             source_remove=mock.Mock(), PRIORITY_HIGH=-100,
         )
-        gst = SimpleNamespace(init=mock.Mock(), State=SimpleNamespace(NULL="NULL"))
+        gst = SimpleNamespace(
+            init=mock.Mock(), State=SimpleNamespace(NULL="NULL"),
+            resource_error_quark=mock.Mock(return_value="resource"),
+            ResourceError=SimpleNamespace(BUSY=4),
+        )
         namespace = dict(
-            threading=threading, Gst=gst, GLib=self.glib,
+            threading=threading, time=time, Gst=gst, GLib=self.glib,
+            _CAMERA_BUSY_RETRY_DELAYS=_CAMERA_BUSY_RETRY_DELAYS,
+            _GPU_JPEG_STARTUP_GRACE_FRAMES=_GPU_JPEG_STARTUP_GRACE_FRAMES,
             DEFAULT_WIDTH=1280, DEFAULT_HEIGHT=720, DEFAULT_FPS=30,
             VIRTUAL_CAM_DEVICE="/dev/video10",
         )
@@ -73,10 +85,14 @@ class CaptureErrorStateTests(unittest.TestCase):
         return pipeline
 
     @staticmethod
-    def error(text="generated camera disconnected", source=None):
+    def error(text="generated camera disconnected", source=None, busy=False):
+        def matches(domain, code):
+            return busy and (domain, code) == ("resource", 4)
+
+        err = SimpleNamespace(message=text, matches=matches)
         return SimpleNamespace(
             src=source,
-            parse_error=mock.Mock(return_value=(SimpleNamespace(message=text), "")),
+            parse_error=mock.Mock(return_value=(err, "")),
         )
 
     def app(self, pipeline):

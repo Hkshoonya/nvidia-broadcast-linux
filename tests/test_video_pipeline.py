@@ -7,7 +7,7 @@ from unittest import mock
 
 import gi
 gi.require_version("Gst", "1.0")
-from gi.repository import Gst
+from gi.repository import GLib, Gst
 
 from nvbroadcast.video.pipeline import VideoPipeline
 
@@ -82,9 +82,15 @@ class VideoPipelineRebuildTests(unittest.TestCase):
         self.assertIn("jpegdec", pipeline_str)
 
     @staticmethod
-    def _capture_error(message, debug, source=None):
+    def _capture_error(message, debug, source=None, busy=False):
+        if busy:
+            domain, code = Gst.resource_error_quark(), Gst.ResourceError.BUSY
+        else:
+            domain, code = Gst.stream_error_quark(), Gst.StreamError.FAILED
         msg = mock.Mock()
-        msg.parse_error.return_value = (SimpleNamespace(message=message), debug)
+        msg.parse_error.return_value = (
+            GLib.Error.new_literal(domain, message, int(code)), debug
+        )
         msg.src = source
         return msg
 
