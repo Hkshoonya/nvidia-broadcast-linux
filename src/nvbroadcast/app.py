@@ -1431,6 +1431,7 @@ class NVBroadcastApp(Adw.Application):
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
+        self._video_pipeline.set_effect_error_callback(self._on_effect_error)
         self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
         self._sync_gpu_frame_path(output_format)
         startup_trace.mark("gpu frame path ready")
@@ -1489,6 +1490,19 @@ class NVBroadcastApp(Adw.Application):
             print(f"[NV Broadcast] Pipeline failed: {e}")
 
         return self._streaming  # True on success, False on failure
+
+    def _on_effect_error(self, pipeline, message: str | None) -> bool:
+        """Show effect failures: the camera then sends the unprocessed image."""
+        if pipeline is not self._video_pipeline or not self._window:
+            return False
+        if message is None:
+            self._window.set_status("Video effects are working again")
+        else:
+            self._window.set_status(
+                f"Video effects failed: {message}. The camera is sending "
+                "the unprocessed image."
+            )
+        return False
 
     def _on_capture_error(self, pipeline, generation: int, message: str):
         if (pipeline is not self._video_pipeline

@@ -60,6 +60,12 @@ class VideoPipeline:
     # four-second isolated-process deadline. Allow the serial worst case plus
     # process startup before a blocking CLI/test caller gives up.
     _RECORDING_CODEC_PROBE_TIMEOUT_SECONDS = 36.0
+    # Effect failures are logged at most this often; the log line carries
+    # the number of failures since the previous one.
+    _EFFECT_ERROR_LOG_INTERVAL_SECONDS = 10.0
+    # Consecutive good frames before a failing effect chain counts as
+    # recovered.
+    _EFFECT_RECOVERY_FRAMES = 30
     # One-time probe result shared across instances (None = not yet probed)
     _cuda_convert_probe_result: bool | None = None
     # Successful exact capture formats survive GUI pipeline replacement.
@@ -93,6 +99,11 @@ class VideoPipeline:
         self._alpha_callback = None
         self._preview_callback = None
         self._capture_error_callback = None
+        self._effect_error_callback = None
+        self._effect_failing = False
+        self._effect_ok_frames = 0
+        self._effect_errors_unlogged = 0
+        self._effect_error_logged_at: float | None = None
         self._preview_enabled = True
         self._preview_timer_id = 0
         self._vcam_appsrc = None
@@ -1015,9 +1026,10 @@ class VideoPipeline:
                     output = self._effect_callback(frame_data, self._width, self._height)
                     if output is None or len(output) != expected:
                         output = frame_data
+                    else:
+                        self._note_effect_success()
                 except Exception as e:
-                    if self._frame_count <= 5:
-                        print(f"[NV Broadcast] Effects error: {e}")
+                    self._report_effect_error(e)
                     output = frame_data
             else:
                 output = frame_data
@@ -1142,9 +1154,10 @@ class VideoPipeline:
                             if output is not None and \
                                     len(output) != width * height * 4:
                                 output = None
+                            elif output is not None:
+                                self._note_effect_success()
                         except Exception as e:
-                            if self._frame_count <= 5:
-                                print(f"[NV Broadcast] Effects error: {e}")
+                            self._report_effect_error(e)
                             output = None
                     if output is not None and output is not frame_bytes:
                         proc.set_output_bgra(output)
@@ -2256,6 +2269,53 @@ class VideoPipeline:
         self._recording_audio_error = message
         if self._recording_error_callback:
             self._recording_error_callback(message)
+
+    def set_effect_error_callback(self, callback):
+        """Notify with (pipeline, message) on the GTK main loop when the
+        effect chain starts failing, and with (pipeline, None) once it
+        has worked again for a while."""
+        self._effect_error_callback = callback
+
+    def _report_effect_error(self, exc: Exception) -> None:
+        """Log a failed effect frame without flooding the log.
+
+        The frame goes out unprocessed, so the first failure is always
+        logged and shown; later ones are summed into one line every
+        _EFFECT_ERROR_LOG_INTERVAL_SECONDS.
+        """
+        self._effect_ok_frames = 0
+        now = time.monotonic()
+        last = self._effect_error_logged_at
+        if last is None or now - last >= self._EFFECT_ERROR_LOG_INTERVAL_SECONDS:
+            skipped = self._effect_errors_unlogged
+            more = f" ({skipped} more since the last report)" if skipped else ""
+            print(f"[NV Broadcast] Effects error: {exc}{more}; "
+                  "sending the unprocessed frame", flush=True)
+            self._effect_error_logged_at = now
+            self._effect_errors_unlogged = 0
+        else:
+            self._effect_errors_unlogged += 1
+        if not self._effect_failing:
+            self._effect_failing = True
+            callback = self._effect_error_callback
+            if callback is not None:
+                GLib.idle_add(callback, self, str(exc) or type(exc).__name__)
+
+    def _note_effect_success(self) -> None:
+        if not self._effect_failing:
+            return
+        self._effect_ok_frames += 1
+        if self._effect_ok_frames < self._EFFECT_RECOVERY_FRAMES:
+            return
+        self._effect_failing = False
+        self._effect_ok_frames = 0
+        skipped = self._effect_errors_unlogged
+        self._effect_errors_unlogged = 0
+        more = f" ({skipped} unreported failures)" if skipped else ""
+        print(f"[NV Broadcast] Effects working again{more}", flush=True)
+        callback = self._effect_error_callback
+        if callback is not None:
+            GLib.idle_add(callback, self, None)
 
     def set_capture_error_callback(self, callback):
         """Notify with (pipeline, generation, message) after terminal failure."""

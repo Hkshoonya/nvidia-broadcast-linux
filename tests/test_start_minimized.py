@@ -232,6 +232,7 @@ class HiddenStartupPipelineTests(unittest.TestCase):
                     _update_alpha=mock.Mock(),
                     _on_recording_error=mock.Mock(),
                     _on_capture_error=mock.Mock(),
+                    _on_effect_error=mock.Mock(),
                     _inline_inference=True,
                     _sync_gpu_frame_path=mock.Mock(),
                     _video_effects=mock.Mock(_backend=None),
