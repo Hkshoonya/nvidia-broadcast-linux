@@ -1428,6 +1428,7 @@ class NVBroadcastApp(Adw.Application):
         )
 
         self._video_pipeline.set_effect_callback(self._process_frame)
+        self._video_pipeline.set_frame_tick_callback(self._perf_monitor.tick)
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
@@ -1592,7 +1593,6 @@ class NVBroadcastApp(Adw.Application):
         import cv2
         import numpy as np
 
-        self._perf_monitor.tick()
         frame = np.frombuffer(frame_data, dtype=np.uint8).reshape(height, width, 4)
 
         face_effects_active = (

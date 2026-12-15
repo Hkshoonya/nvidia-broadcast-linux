@@ -90,6 +90,7 @@ class VideoPipeline:
         self._prefer_hw_decode = False
         self._effects_fps: int = 30  # Can be reduced by performance profile
         self._effect_callback = None
+        self._frame_tick_callback = None
         self._alpha_callback = None
         self._preview_callback = None
         self._capture_error_callback = None
@@ -443,6 +444,16 @@ class VideoPipeline:
                 self._throttle_acc -= 1.0
                 return False
         return True
+
+    def set_frame_tick_callback(self, callback):
+        """Call callback() once per frame the effects path finishes, on
+        both the CPU and the GPU frame path (for the FPS reading)."""
+        self._frame_tick_callback = callback
+
+    def _tick_output_frame(self) -> None:
+        callback = self._frame_tick_callback
+        if callback is not None:
+            callback()
 
     def set_alpha_callback(self, callback):
         """Set callback for background alpha inference (heavy work)."""
@@ -1022,6 +1033,8 @@ class VideoPipeline:
             else:
                 output = frame_data
 
+            self._tick_output_frame()
+
             # Store for preview
             with self._lock:
                 self._latest_frame = output
@@ -1178,6 +1191,7 @@ class VideoPipeline:
                     appsrc.emit("push-buffer", vcam_buf)
 
                 self._gpu_path_errors = 0
+                self._tick_output_frame()
                 return Gst.FlowReturn.OK
             except Exception as e:
                 if isinstance(e, _GpuPathFatal):
