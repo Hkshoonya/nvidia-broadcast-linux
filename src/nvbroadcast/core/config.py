@@ -7,6 +7,8 @@
 
 import json
 import os
+import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -346,14 +348,21 @@ def load_config() -> AppConfig:
     moment anything re-saves — a truncated write (crash mid-save) used to
     wipe the config invisibly.
     """
-    if not CONFIG_FILE.exists():
-        return AppConfig()
-    try:
-        return _load_from_toml(CONFIG_FILE)
-    except Exception as e:
-        print(f"[NV Broadcast] Config file unreadable ({e}); "
-              f"trying backup", flush=True)
     backup = CONFIG_FILE.with_suffix(".toml.bak")
+    if not CONFIG_FILE.exists():
+        # Older builds moved config.toml aside before writing its
+        # replacement, so a kill in between left only the backup. Treating
+        # that as a first run reset every setting and then overwrote the
+        # backup on the following saves.
+        if not backup.exists():
+            return AppConfig()
+        print("[NV Broadcast] Config file missing; trying backup", flush=True)
+    else:
+        try:
+            return _load_from_toml(CONFIG_FILE)
+        except Exception as e:
+            print(f"[NV Broadcast] Config file unreadable ({e}); "
+                  f"trying backup", flush=True)
     try:
         if backup.exists():
             config = _load_from_toml(backup)
@@ -470,22 +479,73 @@ def _config_to_toml(config: AppConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
+_SAVE_LOCK = threading.Lock()
+
+
+def _write_synced(directory: Path, prefix: str, data: bytes) -> Path:
+    """Write data to a new file in directory and flush it to disk."""
+    fd, name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _backup_current_config() -> None:
+    """Copy config.toml to config.toml.bak without ever removing it."""
+    if not CONFIG_FILE.exists():
+        return
+    try:
+        previous = CONFIG_FILE.read_bytes()
+        backup_tmp = _write_synced(
+            CONFIG_DIR, f".{CONFIG_FILE.name}.bak.", previous)
+    except OSError:
+        return
+    try:
+        os.replace(backup_tmp, CONFIG_FILE.with_suffix(".toml.bak"))
+    except OSError:
+        backup_tmp.unlink(missing_ok=True)
+
+
 def save_config(config: AppConfig) -> None:
     """Atomically persist the config and keep the previous file as backup.
 
-    write_text truncates in place, so a crash mid-save left a corrupt file
-    and the next start silently reset every setting. Write to a temp file
-    and rename over the target instead; rename is atomic on POSIX.
+    config.toml exists at every moment: the new content is written and
+    synced to a unique temp file first, the current file is copied (not
+    moved) to config.toml.bak, and only then is the temp file renamed
+    over config.toml. A kill at any step leaves a complete config.toml.
+    The lock and the unique temp names keep concurrent callers from
+    deleting each other's temp file.
     """
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    if CONFIG_FILE.exists():
+    data = _config_to_toml(config).encode("utf-8")
+    with _SAVE_LOCK:
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _write_synced(CONFIG_DIR, f".{CONFIG_FILE.name}.", data)
         try:
-            os.replace(CONFIG_FILE, CONFIG_FILE.with_suffix(".toml.bak"))
-        except OSError:
-            pass
-    tmp = CONFIG_FILE.with_suffix(".toml.tmp")
-    tmp.write_text(_config_to_toml(config))
-    os.replace(tmp, CONFIG_FILE)
+            _backup_current_config()
+            os.replace(tmp, CONFIG_FILE)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        _fsync_directory(CONFIG_DIR)
 
 
 # ─── User Profiles ───────────────────────────────────────────────────────────
