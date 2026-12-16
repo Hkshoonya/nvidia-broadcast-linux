@@ -7,6 +7,8 @@
 
 import json
 import os
+import tempfile
+import threading
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -234,8 +236,10 @@ def build_default_config(existing: AppConfig | None = None) -> AppConfig:
 def _load_from_toml(filepath: Path) -> AppConfig:
     """Load an AppConfig from a TOML file."""
     with open(filepath, "rb") as f:
-        data = tomllib.load(f)
+        return _config_from_toml(tomllib.load(f))
 
+
+def _config_from_toml(data: dict) -> AppConfig:
     config = AppConfig()
     for k in ("compute_gpu", "compute_focus", "performance_profile", "compositing",
               "mode_key", "premium_edge_refine",
@@ -346,14 +350,21 @@ def load_config() -> AppConfig:
     moment anything re-saves — a truncated write (crash mid-save) used to
     wipe the config invisibly.
     """
-    if not CONFIG_FILE.exists():
-        return AppConfig()
-    try:
-        return _load_from_toml(CONFIG_FILE)
-    except Exception as e:
-        print(f"[NV Broadcast] Config file unreadable ({e}); "
-              f"trying backup", flush=True)
     backup = CONFIG_FILE.with_suffix(".toml.bak")
+    if not CONFIG_FILE.exists():
+        # Older builds moved config.toml aside before writing its
+        # replacement, so a kill in between left only the backup. Treating
+        # that as a first run reset every setting and then overwrote the
+        # backup on the following saves.
+        if not backup.exists():
+            return AppConfig()
+        print("[NV Broadcast] Config file missing; trying backup", flush=True)
+    else:
+        try:
+            return _load_from_toml(CONFIG_FILE)
+        except Exception as e:
+            print(f"[NV Broadcast] Config file unreadable ({e}); "
+                  f"trying backup", flush=True)
     try:
         if backup.exists():
             config = _load_from_toml(backup)
@@ -366,6 +377,11 @@ def load_config() -> AppConfig:
 
 def _bool(val: bool) -> str:
     return "true" if val else "false"
+
+
+def _toml_string(value: str) -> str:
+    """Quote a TOML basic string while keeping literal Unicode characters."""
+    return json.dumps(str(value), ensure_ascii=False).replace("\x7f", "\\u007f")
 
 
 def _config_to_toml(config: AppConfig) -> str:
@@ -395,7 +411,7 @@ def _config_to_toml(config: AppConfig) -> str:
         f'last_notified_version = "{config.last_notified_version}"',
         f'last_python_runtime_notice = "{config.last_python_runtime_notice}"',
         f"first_run = {_bool(config.first_run)}",
-        f'current_profile = "{config.current_profile}"',
+        f"current_profile = {_toml_string(config.current_profile)}",
     ]
     lines.extend([
         "",
@@ -410,7 +426,7 @@ def _config_to_toml(config: AppConfig) -> str:
         f'quality_preset = "{v.quality_preset}"',
         f"background_removal = {_bool(v.background_removal)}",
         f'background_mode = "{v.background_mode}"',
-        f'background_image = "{v.background_image}"',
+        f"background_image = {_toml_string(v.background_image)}",
         f"blur_intensity = {v.blur_intensity}",
         f"blur_dim = {v.blur_dim}",
         f"blur_desaturate = {v.blur_desaturate}",
@@ -470,22 +486,73 @@ def _config_to_toml(config: AppConfig) -> str:
     return "\n".join(lines) + "\n"
 
 
+_SAVE_LOCK = threading.Lock()
+
+
+def _write_synced(directory: Path, prefix: str, data: bytes) -> Path:
+    """Write data to a new file in directory and flush it to disk."""
+    fd, name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=directory)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+    except BaseException:
+        Path(name).unlink(missing_ok=True)
+        raise
+    return Path(name)
+
+
+def _fsync_directory(directory: Path) -> None:
+    try:
+        fd = os.open(directory, os.O_RDONLY)
+    except OSError:
+        return
+    try:
+        os.fsync(fd)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def _backup_current_config() -> None:
+    """Copy the current settings only when the loader can use them."""
+    try:
+        previous = CONFIG_FILE.read_bytes()
+        _config_from_toml(tomllib.loads(previous.decode("utf-8")))
+    except Exception:
+        # A failed load may already be relying on the existing backup.
+        return
+    try:
+        backup_tmp = _write_synced(
+            CONFIG_DIR, f".{CONFIG_FILE.name}.bak.", previous)
+    except OSError:
+        return
+    try:
+        os.replace(backup_tmp, CONFIG_FILE.with_suffix(".toml.bak"))
+    except OSError:
+        backup_tmp.unlink(missing_ok=True)
+
+
 def save_config(config: AppConfig) -> None:
     """Atomically persist the config and keep the previous file as backup.
 
-    write_text truncates in place, so a crash mid-save left a corrupt file
-    and the next start silently reset every setting. Write to a temp file
-    and rename over the target instead; rename is atomic on POSIX.
+    Sync the new content to a unique temporary file before replacing
+    the primary. A readable primary can become the backup. If the
+    primary is unreadable, preserve the existing backup for recovery.
     """
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    if CONFIG_FILE.exists():
+    with _SAVE_LOCK:
+        data = _config_to_toml(config).encode("utf-8")
+        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+        tmp = _write_synced(CONFIG_DIR, f".{CONFIG_FILE.name}.", data)
         try:
-            os.replace(CONFIG_FILE, CONFIG_FILE.with_suffix(".toml.bak"))
-        except OSError:
-            pass
-    tmp = CONFIG_FILE.with_suffix(".toml.tmp")
-    tmp.write_text(_config_to_toml(config))
-    os.replace(tmp, CONFIG_FILE)
+            _backup_current_config()
+            os.replace(tmp, CONFIG_FILE)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        _fsync_directory(CONFIG_DIR)
 
 
 # ─── User Profiles ───────────────────────────────────────────────────────────

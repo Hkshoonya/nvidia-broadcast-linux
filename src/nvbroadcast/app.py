@@ -1099,32 +1099,30 @@ class NVBroadcastApp(Adw.Application):
 
         def _worker():
             release = fetch_latest_release(timeout=5)
-            self.config.last_update_check = int(time.time())
-            if release and is_newer_version(release.version, __version__):
-                self._update_release = release
-                target = resolve_update_target(release)
-                if self.config.last_notified_version != release.version:
-                    self.config.last_notified_version = release.version
-                    GLib.idle_add(
-                        self._show_update_available,
-                        release.version,
-                        target.button_label,
-                        target.tooltip,
-                        target.url,
-                        True,
-                    )
-                else:
-                    GLib.idle_add(
-                        self._show_update_available,
-                        release.version,
-                        target.button_label,
-                        target.tooltip,
-                        target.url,
-                        False,
-                    )
-            save_config(self.config)
+            # Config is owned by the GTK main thread: saving from here raced
+            # the main thread's saves and could serialize a dict while it
+            # was being changed.
+            GLib.idle_add(self._finish_update_check, release)
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _finish_update_check(self, release) -> bool:
+        self.config.last_update_check = int(time.time())
+        if release and is_newer_version(release.version, __version__):
+            self._update_release = release
+            target = resolve_update_target(release)
+            announce = self.config.last_notified_version != release.version
+            if announce:
+                self.config.last_notified_version = release.version
+            self._show_update_available(
+                release.version,
+                target.button_label,
+                target.tooltip,
+                target.url,
+                announce,
+            )
+        save_config(self.config)
+        return False
 
     def _show_update_available(self, version: str, label: str, tooltip: str, url: str,
                                announce: bool):

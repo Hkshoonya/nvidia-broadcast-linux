@@ -1,4 +1,7 @@
+import os
+import threading
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from nvbroadcast.core.config import (
@@ -362,6 +365,17 @@ class ConfigCorruptionRecoveryTests(unittest.TestCase):
         self._save("Meeting")
         self.assertEqual(load_config().current_profile, "Meeting")
 
+    def test_background_path_and_profile_with_quotes_survive_restart(self):
+        config = AppConfig(first_run=False, current_profile='Meeting "équipe"')
+        config.video.background_image = '/tmp/"Scène" \\ 📹.png'
+        save_config(config)
+        save_config(config)
+
+        loaded = load_config()
+        self.assertEqual(loaded.current_profile, config.current_profile)
+        self.assertEqual(loaded.video.background_image, config.video.background_image)
+        self.assertFalse(loaded.first_run)
+
     def test_corrupt_config_falls_back_to_backup(self):
         self._save("Meeting")
         self._save("Streaming")  # Previous save becomes config.toml.bak
@@ -380,6 +394,108 @@ class ConfigCorruptionRecoveryTests(unittest.TestCase):
             ["config.toml"],
         )
         self._save("Streaming")
+        self.assertEqual(
+            sorted(p.name for p in self.config_dir.iterdir()),
+            ["config.toml", "config.toml.bak"],
+        )
+
+    def test_missing_config_with_backup_loads_backup(self):
+        # Older builds moved config.toml aside before writing the new file;
+        # a kill in between left only config.toml.bak behind.
+        configured = AppConfig()
+        configured.first_run = False
+        configured.current_profile = "Meeting"
+        save_config(configured)
+        self._save("Streaming")
+        self.config_file.unlink()
+        loaded = load_config()
+        self.assertEqual(loaded.current_profile, "Meeting")
+        self.assertFalse(loaded.first_run)
+
+    def test_missing_config_and_backup_is_a_first_run(self):
+        self.assertTrue(load_config().first_run)
+
+    def test_interrupted_final_rename_keeps_previous_config(self):
+        self._save("Meeting")
+        real_replace = os.replace
+
+        def fail_on_config(src, dst):
+            if Path(dst) == self.config_file:
+                raise SystemExit("killed before the final rename")
+            return real_replace(src, dst)
+
+        with mock.patch("nvbroadcast.core.config.os.replace", fail_on_config):
+            with self.assertRaises(SystemExit):
+                self._save("Streaming")
+
+        self.assertEqual(load_config().current_profile, "Meeting")
+        self.assertEqual(
+            sorted(p.name for p in self.config_dir.iterdir()),
+            ["config.toml", "config.toml.bak"],
+        )
+
+    def test_interrupted_recovery_preserves_the_last_loadable_backup(self):
+        real_replace = os.replace
+
+        def fail_final_replace(src, dst):
+            if Path(dst) == self.config_file:
+                raise SystemExit("interrupted before the final rename")
+            return real_replace(src, dst)
+
+        backup = self.config_file.with_suffix(".toml.bak")
+        for unreadable in ('current_profile = "broken', "video = 42"):
+            with self.subTest(unreadable=unreadable):
+                save_config(AppConfig(first_run=False, current_profile="Meeting"))
+                self._save("Streaming")
+                previous = backup.read_bytes()
+                self.config_file.write_text(unreadable)
+
+                recovered = load_config()
+                self.assertEqual(recovered.current_profile, "Meeting")
+                with mock.patch("nvbroadcast.core.config.os.replace", fail_final_replace):
+                    with self.assertRaises(SystemExit):
+                        save_config(recovered)
+
+                self.assertEqual(backup.read_bytes(), previous)
+                self.assertEqual(load_config().current_profile, "Meeting")
+                self.assertFalse(load_config().first_run)
+
+    def test_failed_temp_write_keeps_previous_config(self):
+        self._save("Meeting")
+        with mock.patch(
+            "nvbroadcast.core.config.os.fsync", side_effect=OSError("disk full")
+        ):
+            with self.assertRaises(OSError):
+                self._save("Streaming")
+        self.assertEqual(load_config().current_profile, "Meeting")
+        self.assertEqual(
+            sorted(p.name for p in self.config_dir.iterdir()),
+            ["config.toml"],
+        )
+
+    def test_concurrent_saves_do_not_fail_or_lose_the_file(self):
+        errors = []
+
+        def worker(profile):
+            for _ in range(40):
+                try:
+                    self._save(profile)
+                except Exception as exc:  # pragma: no cover - failure path
+                    errors.append(exc)
+
+        threads = [
+            threading.Thread(target=worker, args=(name,))
+            for name in ("Meeting", "Streaming", "Recording")
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        self.assertIn(
+            load_config().current_profile, {"Meeting", "Streaming", "Recording"}
+        )
         self.assertEqual(
             sorted(p.name for p in self.config_dir.iterdir()),
             ["config.toml", "config.toml.bak"],
