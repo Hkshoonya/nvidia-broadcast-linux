@@ -86,13 +86,15 @@ class PerfMonitor:
         """Call once per processed frame to track FPS."""
         now = time.monotonic()
         last = self._last_tick
-        self._last_tick = now
         if last is not None and now - last > self.STALE_AFTER_SECONDS:
             # Frames start again after a gap: this frame opens a new
             # window instead of averaging across the gap.
+            self._fps = 0.0
             self._frame_count = 0
             self._last_fps_time = now
+            self._last_tick = now
             return
+        self._last_tick = now
         self._frame_count += 1
         elapsed = now - self._last_fps_time
         if elapsed >= 0.5:

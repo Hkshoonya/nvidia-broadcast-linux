@@ -69,14 +69,18 @@ class PerfMonitorTests(unittest.TestCase):
             side_effect=lambda: clock[0],
         ):
             monitor._last_fps_time = clock[0]
-            for _ in range(15):
+            for _ in range(30):
                 clock[0] += 1 / 30
                 monitor.tick()
+            self.assertAlmostEqual(monitor.fps, 30.0, delta=1.0)
+
             clock[0] += 5.0
-            for _ in range(31):
+            monitor.tick()
+            self.assertEqual(monitor.fps, 0.0)
+            for _ in range(10):
+                clock[0] += 1 / 20
                 monitor.tick()
-                clock[0] += 1 / 30
-            self.assertAlmostEqual(monitor.fps, 30.0, delta=1.5)
+            self.assertAlmostEqual(monitor.fps, 20.0, delta=1.0)
 
 
 if __name__ == "__main__":
