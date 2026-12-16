@@ -131,6 +131,12 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         evidence=_pull_requests(221, 222),
     ),
     Contributor(
+        "SujalMeghwal", "SujalMeghwal", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Runtime reliability",),
+        summary="Atomic settings saves and backup recovery.",
+        evidence=_pull_requests(256),
+    ),
+    Contributor(
         "BroOtti", "BroOtti", tier=ContributionTier.CONTRIBUTOR,
         areas=("Video pipeline", "Hardware testing"),
         summary="Reproduction and live hardware testing of pipelined background inference.",

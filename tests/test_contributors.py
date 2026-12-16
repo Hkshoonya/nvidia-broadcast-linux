@@ -112,6 +112,7 @@ class ContributorCreditTests(unittest.TestCase):
             {
                 "JohnMaingi-IXP", "pastor0711", "KadotyGamer",
                 "mauriciozaffari", "JZomDev", "bconrad162", "MrElmida",
+                "SujalMeghwal",
                 "BroOtti",
             },
         )
