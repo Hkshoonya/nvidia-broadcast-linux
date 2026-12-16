@@ -861,7 +861,7 @@ for preventing accidental slider changes during page scrolling;
 CUDA library loading and DeepFilterNet strength alignment;
 [MrElmida](https://github.com/MrElmida) for isolating source installations from
 distro TensorFlow; and [SujalMeghwal](https://github.com/SujalMeghwal) for
-atomic settings saves, backup recovery and effects failure reporting.
+atomic settings saves and backup recovery.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it

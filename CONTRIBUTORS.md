@@ -204,14 +204,12 @@ Source runtime isolation and cuDNN sub-library compatibility.
 
 **Areas:** Runtime reliability.
 
-Atomic settings saves, backup recovery and effects failure reporting.
+Atomic settings saves and backup recovery.
 
 - Reproduced settings loss from an interrupted save and from two threads
   saving at once, then kept `config.toml` in place during saves and restored
   settings from the backup when the main file was missing
   ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)).
-- Reported video effects failures after startup and restored the status after
-  processing resumed ([#259](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/259)).
 
 ## Other Community Contributions
 
