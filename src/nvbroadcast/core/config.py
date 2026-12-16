@@ -236,8 +236,10 @@ def build_default_config(existing: AppConfig | None = None) -> AppConfig:
 def _load_from_toml(filepath: Path) -> AppConfig:
     """Load an AppConfig from a TOML file."""
     with open(filepath, "rb") as f:
-        data = tomllib.load(f)
+        return _config_from_toml(tomllib.load(f))
 
+
+def _config_from_toml(data: dict) -> AppConfig:
     config = AppConfig()
     for k in ("compute_gpu", "compute_focus", "performance_profile", "compositing",
               "mode_key", "premium_edge_refine",
@@ -377,6 +379,11 @@ def _bool(val: bool) -> str:
     return "true" if val else "false"
 
 
+def _toml_string(value: str) -> str:
+    """Quote a TOML basic string while keeping literal Unicode characters."""
+    return json.dumps(str(value), ensure_ascii=False).replace("\x7f", "\\u007f")
+
+
 def _config_to_toml(config: AppConfig) -> str:
     """Serialize AppConfig to TOML string (complete — all fields)."""
     v = config.video
@@ -404,7 +411,7 @@ def _config_to_toml(config: AppConfig) -> str:
         f'last_notified_version = "{config.last_notified_version}"',
         f'last_python_runtime_notice = "{config.last_python_runtime_notice}"',
         f"first_run = {_bool(config.first_run)}",
-        f'current_profile = "{config.current_profile}"',
+        f"current_profile = {_toml_string(config.current_profile)}",
     ]
     lines.extend([
         "",
@@ -419,7 +426,7 @@ def _config_to_toml(config: AppConfig) -> str:
         f'quality_preset = "{v.quality_preset}"',
         f"background_removal = {_bool(v.background_removal)}",
         f'background_mode = "{v.background_mode}"',
-        f'background_image = "{v.background_image}"',
+        f"background_image = {_toml_string(v.background_image)}",
         f"blur_intensity = {v.blur_intensity}",
         f"blur_dim = {v.blur_dim}",
         f"blur_desaturate = {v.blur_desaturate}",
@@ -510,11 +517,14 @@ def _fsync_directory(directory: Path) -> None:
 
 
 def _backup_current_config() -> None:
-    """Copy config.toml to config.toml.bak without ever removing it."""
-    if not CONFIG_FILE.exists():
-        return
+    """Copy the current settings only when the loader can use them."""
     try:
         previous = CONFIG_FILE.read_bytes()
+        _config_from_toml(tomllib.loads(previous.decode("utf-8")))
+    except Exception:
+        # A failed load may already be relying on the existing backup.
+        return
+    try:
         backup_tmp = _write_synced(
             CONFIG_DIR, f".{CONFIG_FILE.name}.bak.", previous)
     except OSError:
@@ -528,15 +538,12 @@ def _backup_current_config() -> None:
 def save_config(config: AppConfig) -> None:
     """Atomically persist the config and keep the previous file as backup.
 
-    config.toml exists at every moment: the new content is written and
-    synced to a unique temp file first, the current file is copied (not
-    moved) to config.toml.bak, and only then is the temp file renamed
-    over config.toml. A kill at any step leaves a complete config.toml.
-    The lock and the unique temp names keep concurrent callers from
-    deleting each other's temp file.
+    Sync the new content to a unique temporary file before replacing
+    the primary. A readable primary can become the backup. If the
+    primary is unreadable, preserve the existing backup for recovery.
     """
-    data = _config_to_toml(config).encode("utf-8")
     with _SAVE_LOCK:
+        data = _config_to_toml(config).encode("utf-8")
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = _write_synced(CONFIG_DIR, f".{CONFIG_FILE.name}.", data)
         try:

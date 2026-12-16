@@ -365,6 +365,17 @@ class ConfigCorruptionRecoveryTests(unittest.TestCase):
         self._save("Meeting")
         self.assertEqual(load_config().current_profile, "Meeting")
 
+    def test_background_path_and_profile_with_quotes_survive_restart(self):
+        config = AppConfig(first_run=False, current_profile='Meeting "équipe"')
+        config.video.background_image = '/tmp/"Scène" \\ 📹.png'
+        save_config(config)
+        save_config(config)
+
+        loaded = load_config()
+        self.assertEqual(loaded.current_profile, config.current_profile)
+        self.assertEqual(loaded.video.background_image, config.video.background_image)
+        self.assertFalse(loaded.first_run)
+
     def test_corrupt_config_falls_back_to_backup(self):
         self._save("Meeting")
         self._save("Streaming")  # Previous save becomes config.toml.bak
@@ -422,6 +433,32 @@ class ConfigCorruptionRecoveryTests(unittest.TestCase):
             sorted(p.name for p in self.config_dir.iterdir()),
             ["config.toml", "config.toml.bak"],
         )
+
+    def test_interrupted_recovery_preserves_the_last_loadable_backup(self):
+        real_replace = os.replace
+
+        def fail_final_replace(src, dst):
+            if Path(dst) == self.config_file:
+                raise SystemExit("interrupted before the final rename")
+            return real_replace(src, dst)
+
+        backup = self.config_file.with_suffix(".toml.bak")
+        for unreadable in ('current_profile = "broken', "video = 42"):
+            with self.subTest(unreadable=unreadable):
+                save_config(AppConfig(first_run=False, current_profile="Meeting"))
+                self._save("Streaming")
+                previous = backup.read_bytes()
+                self.config_file.write_text(unreadable)
+
+                recovered = load_config()
+                self.assertEqual(recovered.current_profile, "Meeting")
+                with mock.patch("nvbroadcast.core.config.os.replace", fail_final_replace):
+                    with self.assertRaises(SystemExit):
+                        save_config(recovered)
+
+                self.assertEqual(backup.read_bytes(), previous)
+                self.assertEqual(load_config().current_profile, "Meeting")
+                self.assertFalse(load_config().first_run)
 
     def test_failed_temp_write_keeps_previous_config(self):
         self._save("Meeting")
