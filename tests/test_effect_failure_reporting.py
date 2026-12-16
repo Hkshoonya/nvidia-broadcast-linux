@@ -8,7 +8,7 @@ import gi
 gi.require_version("Gst", "1.0")
 from gi.repository import Gst
 
-from nvbroadcast.video.pipeline import VideoPipeline
+from nvbroadcast.video.pipeline import EffectFrame, VideoPipeline
 
 
 class EffectFailureReportingTests(unittest.TestCase):
@@ -63,12 +63,12 @@ class EffectFailureReportingTests(unittest.TestCase):
         ) as idle_add:
             pipeline._report_effect_error(RuntimeError("boom"))
             for _ in range(29):
-                pipeline._note_effect_success()
+                pipeline._note_effect_result(True)
             pipeline._report_effect_error(RuntimeError("boom"))
             for _ in range(29):
-                pipeline._note_effect_success()
+                pipeline._note_effect_result(True)
             self.assertEqual(idle_add.call_count, 1)
-            pipeline._note_effect_success()
+            pipeline._note_effect_result(True)
         self.assertEqual(idle_add.call_count, 2)
         idle_add.assert_called_with(
             pipeline._effect_error_callback, pipeline, None
@@ -81,7 +81,7 @@ class EffectFailureReportingTests(unittest.TestCase):
             "nvbroadcast.video.pipeline.GLib.idle_add"
         ) as idle_add:
             for _ in range(100):
-                pipeline._note_effect_success()
+                pipeline._note_effect_result(True)
         idle_add.assert_not_called()
 
     def test_cpu_path_failure_after_startup_is_still_reported(self):
@@ -101,6 +101,135 @@ class EffectFailureReportingTests(unittest.TestCase):
         appsink.emit.return_value = sample
         pipeline._on_effects_sample(appsink)
         pipeline._report_effect_error.assert_called_once()
+
+    @staticmethod
+    def _appsink():
+        sample = mock.Mock()
+        sample.get_buffer.return_value = Gst.Buffer.new_wrapped(b"\x01" * 8)
+        sample.get_caps.return_value = Gst.Caps.from_string(
+            "video/x-raw,format=BGRA,width=2,height=1")
+        appsink = mock.Mock()
+        appsink.emit.return_value = sample
+        return appsink
+
+    def test_cpu_and_mixed_fallback_keep_output_but_reset_the_streak(self):
+        raw, partial_frame, composited = b"\x01" * 8, b"\x02" * 8, b"\x03" * 8
+        for mixed in (False, True):
+            for fallback, expected in (
+                (None, raw),
+                (EffectFrame(b"invalid", True), raw),
+                (EffectFrame(partial_frame, False), partial_frame),
+            ):
+                with self.subTest(mixed=mixed, fallback=fallback), mock.patch(
+                    "nvbroadcast.video.pipeline.GLib.idle_add"
+                ) as idle_add:
+                    pipeline = self._pipeline()
+                    pipeline._width, pipeline._height = 2, 1
+                    pipeline._running = True
+                    pipeline._vcam_enabled = False
+                    pipeline.set_effect_callback(mock.Mock(return_value=composited))
+                    consume = pipeline._on_effects_sample
+                    if mixed:
+                        consume = pipeline._on_effects_sample_gpu
+                        proc = mock.Mock()
+                        proc.download_bgra.return_value.tobytes.return_value = raw
+                        pipeline.set_frame_processor(proc, lambda: (False, False, True))
+
+                    pipeline._report_effect_error(RuntimeError("generated failure"))
+                    appsink = self._appsink()
+                    for _ in range(29):
+                        self.assertEqual(consume(appsink), Gst.FlowReturn.OK)
+                    if mixed:
+                        proc.set_output_bgra.reset_mock()
+                    pipeline._effect_callback.return_value = fallback
+                    self.assertEqual(consume(appsink), Gst.FlowReturn.OK)
+                    if mixed:
+                        if expected is raw:
+                            proc.set_output_bgra.assert_not_called()
+                        else:
+                            proc.set_output_bgra.assert_called_once_with(expected)
+                    else:
+                        self.assertEqual(pipeline._latest_frame, expected)
+                    pipeline._effect_callback.return_value = EffectFrame(composited, True)
+                    for _ in range(29):
+                        self.assertEqual(consume(appsink), Gst.FlowReturn.OK)
+                    self.assertEqual(idle_add.call_count, 1)
+                    self.assertEqual(consume(appsink), Gst.FlowReturn.OK)
+                    self.assertEqual(idle_add.call_count, 2)
+                    idle_add.assert_called_with(pipeline._effect_error_callback, pipeline, None)
+
+    def test_native_gpu_fallback_resets_and_thirty_composites_recover(self):
+        pipeline = self._pipeline()
+        pipeline._running = True
+        pipeline._vcam_enabled = False
+        proc = mock.Mock()
+        proc.composite.side_effect = [True] * 29 + [False] + [True] * 30
+        pipeline.set_frame_processor(proc, lambda: (True, False, True))
+        appsink = self._appsink()
+        with mock.patch("nvbroadcast.video.pipeline.GLib.idle_add") as idle_add:
+            pipeline._report_effect_error(RuntimeError("generated CPU failure"))
+            for _ in range(59):
+                self.assertEqual(pipeline._on_effects_sample_gpu(appsink), Gst.FlowReturn.OK)
+            self.assertEqual(idle_add.call_count, 1)
+            self.assertEqual(pipeline._on_effects_sample_gpu(appsink), Gst.FlowReturn.OK)
+        self.assertEqual(idle_add.call_count, 2)
+        idle_add.assert_called_with(pipeline._effect_error_callback, pipeline, None)
+
+    def test_app_distinguishes_missing_matte_from_byte_identical_composite(self):
+        import numpy as np
+
+        from nvbroadcast.app import NVBroadcastApp
+        from nvbroadcast.video.effects import VideoEffects
+
+        effects = VideoEffects()
+        effects._initialized = effects._bg_removal_enabled = True
+        app = SimpleNamespace(
+            _video_effects=effects,
+            _beautifier=SimpleNamespace(enabled=False),
+            _eye_contact=SimpleNamespace(enabled=False),
+            _relighter=SimpleNamespace(enabled=False),
+            _autoframe=SimpleNamespace(enabled=False),
+            _perf_monitor=mock.Mock(),
+            _should_infer_inline=lambda: False,
+            _mirror=True,
+        )
+        frame = np.full((3, 4, 4), 102, np.uint8).tobytes()
+        result = NVBroadcastApp._process_frame(app, frame, 4, 3, report_status=True)
+        self.assertEqual(result, EffectFrame(frame, False))
+
+        effects._cached_alpha = np.ones((3, 4), np.float32)
+        result = NVBroadcastApp._process_frame(app, frame, 4, 3, report_status=True)
+        self.assertEqual(result, EffectFrame(frame, True))
+
+        effects.reset_cached_mattes()
+        result = NVBroadcastApp._process_frame(app, frame, 4, 3, report_status=True)
+        self.assertEqual(result, EffectFrame(frame, False))
+        self.assertEqual(NVBroadcastApp._process_frame(app, frame, 4, 3), frame)
+
+    def test_app_tracks_in_place_beautify_without_a_background_effect(self):
+        from nvbroadcast.app import NVBroadcastApp
+        from nvbroadcast.video.beautify import FaceBeautifier
+
+        beautifier = FaceBeautifier()
+        beautifier._initialized = beautifier._enabled = True
+        app = SimpleNamespace(
+            _video_effects=SimpleNamespace(enabled=False),
+            _beautifier=beautifier,
+            _eye_contact=SimpleNamespace(enabled=False),
+            _relighter=SimpleNamespace(enabled=False),
+            _autoframe=SimpleNamespace(enabled=False),
+            _perf_monitor=mock.Mock(),
+            _mirror=False,
+        )
+        frame = b"\x80" * (4 * 3 * 4)
+        with mock.patch("nvbroadcast.app.get_shared_landmarker",
+                        return_value=SimpleNamespace(ready=False)):
+            result = NVBroadcastApp._process_frame(app, frame, 4, 3, report_status=True)
+            self.assertEqual(result, EffectFrame(frame, False))
+            beautifier.edge_darken = 0.5
+            result = NVBroadcastApp._process_frame(app, frame, 4, 3, report_status=True)
+        self.assertTrue(result.processed)
+        self.assertNotEqual(result.data, frame)
 
     def test_app_shows_failure_and_recovery_for_current_pipeline_only(self):
         from nvbroadcast.app import NVBroadcastApp

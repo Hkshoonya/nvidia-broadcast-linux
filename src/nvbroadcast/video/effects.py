@@ -1862,6 +1862,7 @@ class VideoEffects:
         self._fused_vignette_source_id = None
         self._fused_green_bg_gpu = None
         self._fused_green_bg_size = None
+        self.last_output_composited = False
         # Whether the most recent composite already mirrored on-GPU
         self.last_output_mirrored = False
         # Enhance/vignette applied to the current returned output, not merely
@@ -3412,6 +3413,7 @@ class VideoEffects:
                              mirror: bool = False) -> np.ndarray:
         """Composite current frame with cached alpha and return an ndarray."""
         self.last_output_mirrored = False
+        self.last_output_composited = False
         self.last_output_face_overlay = (False, False)
         if not self._bg_removal_enabled or not self._initialized:
             return frame
@@ -3496,6 +3498,7 @@ class VideoEffects:
                 frame, alpha, width, height, mirror=mirror, source_alpha=source_alpha)
             if result is not None:
                 self.last_output_mirrored = mirror
+                self.last_output_composited = True
                 return result
 
         if alpha_is_gpu:
@@ -3510,6 +3513,7 @@ class VideoEffects:
         else:
             result = self._apply_replace(frame, alpha, width, height,
                                          source_alpha=source_alpha)
+        self.last_output_composited = True
         return result
 
     def _composite(self, frame: np.ndarray, alpha: np.ndarray,
@@ -3528,6 +3532,7 @@ class VideoEffects:
     def process_frame_array(self, frame: np.ndarray, width: int, height: int,
                             mirror: bool = False) -> np.ndarray:
         self.last_output_mirrored = False
+        self.last_output_composited = False
         self.last_output_face_overlay = (False, False)
         if not self._bg_removal_enabled or not self._initialized:
             return frame

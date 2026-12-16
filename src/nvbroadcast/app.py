@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from functools import partial
 from pathlib import Path
 
 import gi
@@ -37,7 +38,7 @@ from nvbroadcast.core.updates import (
     resolve_update_target,
     should_check_for_updates,
 )
-from nvbroadcast.video.pipeline import VideoPipeline
+from nvbroadcast.video.pipeline import EffectFrame, VideoPipeline
 from nvbroadcast.video.effects import VideoEffects
 from nvbroadcast.video.autoframe import AutoFrame
 from nvbroadcast.video.beautify import FaceBeautifier
@@ -1427,7 +1428,8 @@ class NVBroadcastApp(Adw.Application):
             prefer_hw_decode=self._use_nvdec,
         )
 
-        self._video_pipeline.set_effect_callback(self._process_frame)
+        self._video_pipeline.set_effect_callback(
+            partial(self._process_frame, report_status=True))
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
@@ -1600,9 +1602,10 @@ class NVBroadcastApp(Adw.Application):
         )
         return gpu_pure, self._mirror, self._should_infer_inline()
 
-    def _process_frame(self, frame_data: bytes, width: int, height: int) -> bytes:
-        """Inline callback — processes EVERY frame with ALL effects.
-        Runs composite + face effects + mirror on the current frame."""
+    def _process_frame(
+        self, frame_data: bytes, width: int, height: int, *, report_status: bool = False
+    ) -> bytes | EffectFrame:
+        """Composite and apply active effects to the current frame."""
         import cv2
         import numpy as np
 
@@ -1625,6 +1628,7 @@ class NVBroadcastApp(Adw.Application):
         landmarks = None
         beautify_cache_prepared = False
         fused_enhance, fused_edge_darken = False, False
+        other_effect_applied = False
         if face_effects_active:
             landmarker = get_shared_landmarker()
             raw_frame = result_frame
@@ -1666,7 +1670,8 @@ class NVBroadcastApp(Adw.Application):
             and not self._autoframe.enabled
             and self._video_effects.enabled
         )
-        if self._video_effects.enabled:
+        background_active = self._video_effects.enabled
+        if background_active:
             if self._should_infer_inline():
                 result_frame = self._video_effects.process_frame_array(
                     result_frame, width, height, mirror=gpu_mirror)
@@ -1687,6 +1692,8 @@ class NVBroadcastApp(Adw.Application):
                     skip_edge_darken=fused_edge_darken,
                     cache_prepared=beautify_cache_prepared,
                 )
+                if report_status:
+                    other_effect_applied = self._beautifier.last_output_applied
 
             alpha_u8 = None
             if self._video_effects.enabled:
@@ -1700,7 +1707,9 @@ class NVBroadcastApp(Adw.Application):
                     if matched:
                         landmarks = completed
                 if landmarks is not None:
-                    result_frame = self._eye_contact.process_frame(result_frame, landmarks=landmarks)
+                    corrected = self._eye_contact.process_frame(result_frame, landmarks=landmarks)
+                    other_effect_applied |= corrected is not result_frame
+                    result_frame = corrected
                 else:
                     self._eye_contact.set_tracking_status(
                         landmarker.detection_status.state if landmarker.ready else "unavailable"
@@ -1712,18 +1721,29 @@ class NVBroadcastApp(Adw.Application):
                     if matched:
                         landmarks = completed
                 if landmarks is not None:
-                    result_frame = self._relighter.process_frame(
+                    relit = self._relighter.process_frame(
                         result_frame, alpha_u8, landmarks=landmarks)
+                    other_effect_applied |= relit is not result_frame
+                    result_frame = relit
 
         if self._autoframe.enabled:
-            result_frame = self._autoframe.process_frame_array(result_frame, width, height)
+            framed = self._autoframe.process_frame_array(result_frame, width, height)
+            other_effect_applied |= framed is not result_frame
+            result_frame = framed
 
         # Mirror flip (skipped when the fused GPU path already flipped)
         if self._mirror and not (
             gpu_mirror and self._video_effects.last_output_mirrored
         ):
             result_frame = cv2.flip(result_frame, 1)
-        return result_frame.tobytes()
+        output = result_frame.tobytes()
+        if not report_status:
+            return output
+        # When background effects are on, a face effect or mirror can still
+        # run while the background compositor is passing the frame through.
+        processed = (self._video_effects.last_output_composited
+                     if background_active else other_effect_applied)
+        return EffectFrame(output, processed)
 
     def _any_video_effects_active(self) -> bool:
         return (self._video_effects.enabled or self._autoframe.enabled or
