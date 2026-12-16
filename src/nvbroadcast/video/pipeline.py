@@ -11,6 +11,7 @@
 Switches between modes when effects are toggled.
 """
 
+import errno
 import json
 from dataclasses import dataclass
 import os
@@ -2341,6 +2342,17 @@ class VideoPipeline:
         camera_busy = source_failed_during_startup and err.matches(
             Gst.resource_error_quark(), Gst.ResourceError.BUSY
         )
+        if (
+            source_failed_during_startup
+            and not camera_busy
+            and debug
+            and err.matches(Gst.resource_error_quark(), Gst.ResourceError.OPEN_READ_WRITE)
+            and debug.rstrip().endswith(f"\nsystem error: {GLib.strerror(errno.EBUSY)}")
+        ):
+            # v4l2src reports open(2) failures with a generic resource code.
+            # Its system-error line carries errno's localized description.
+            factory = camera_source.get_factory()
+            camera_busy = factory is not None and factory.get_name() == "v4l2src"
         if camera_busy and not self._capture_retry_pending:
             # Another process holds the device. Retry the same mode; the
             # format and frame-path fallbacks below cannot help with that.
