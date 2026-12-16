@@ -1,0 +1,240 @@
+name: Verify signed v1.5.6 macOS installation
+
+on:
+  push:
+    branches:
+      - verify/v156-signed-macos-d253e37-dec16
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  PYTHONNOUSERSITE: "1"
+
+jobs:
+  signed-macos-runtime:
+    name: Install the exact signed v1.5.6 PKG (Apple Silicon)
+    env:
+      GST_PLUGIN_PATH: /opt/homebrew/lib/gstreamer-1.0
+      GI_TYPELIB_PATH: /opt/homebrew/lib/girepository-1.0
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          ref: d253e3751f57871e9eea70876cde0289f05ddd86
+          persist-credentials: false
+
+      - name: Install user runtime prerequisites
+        run: |
+          set -euo pipefail
+          /opt/homebrew/bin/brew update
+          /opt/homebrew/bin/brew install python@3.13 pygobject3 gtk4 libadwaita gstreamer pkgconf ninja
+          # Exercise current binding formulae, rather than relying on CP313
+          # extensions retained on an older runner image.
+          /opt/homebrew/bin/brew upgrade python@3.13 pygobject3 py3cairo
+          /opt/homebrew/opt/python@3.13/bin/python3.13 -c \
+            'import sys; assert (3, 13, 18) <= sys.version_info[:3] < (3, 14, 0), sys.version'
+
+      - name: Verify the exact published CI artifact and native trust
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "${RUNNER_ENVIRONMENT:-}" = github-hosted
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = d253e3751f57871e9eea70876cde0289f05ddd86
+          test "$(git rev-parse HEAD^{tree})" = 19f9cb14964c218086392840b04316a100d5b691
+          test "$GITHUB_REPOSITORY" = Hkshoonya/nvidia-broadcast-linux
+          mkdir -p dist/macos-runtime dist/pkg-test
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17063240275" > dist/macos-runtime/artifact.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/49934677478" > "$RUNNER_TEMP/nvb-producer-run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17063240275/zip" > "$RUNNER_TEMP/nvb-signed.zip"
+          /opt/homebrew/opt/python@3.13/bin/python3.13 - "$RUNNER_TEMP" <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import stat
+          import sys
+          import zipfile
+
+          temporary = Path(sys.argv[1])
+          metadata = json.loads(Path('dist/macos-runtime/artifact.json').read_text())
+          producer = json.loads((temporary / 'nvb-producer-run.json').read_text())
+          head = 'd253e3751f57871e9eea70876cde0289f05ddd86'
+          repo = 'Hkshoonya/nvidia-broadcast-linux'
+          digest = '052a30606078e4380574f77f4e3b9b269fd833be8b8f687761f1c02ebdd3ac3c'
+          assert producer['id'] == 49934677478 and producer['run_attempt'] == 1
+          assert producer['conclusion'] == 'success' and producer['status'] == 'completed'
+          assert producer['event'] == 'workflow_dispatch' and producer['workflow_id'] == 250424082
+          assert producer['head_repository']['full_name'] == producer['repository']['full_name'] == repo
+          assert producer['head_sha'] == metadata['workflow_run']['head_sha'] == head
+          assert metadata['workflow_run']['id'] == producer['id']
+          assert metadata['workflow_run']['head_repository_id'] == metadata['workflow_run']['repository_id'] == 1184001936
+          assert metadata['id'] == 17063240275 and metadata['name'] == 'macos-signed-packages'
+          assert metadata['expired'] is False and metadata['digest'] == 'sha256:' + digest
+          archive = temporary / 'nvb-signed.zip'
+          assert archive.stat().st_size == metadata['size_in_bytes'] == 509728
+          assert hashlib.sha256(archive.read_bytes()).hexdigest() == digest
+          with zipfile.ZipFile(archive) as zip_file:
+              member, = zip_file.infolist()
+              assert member.filename == 'NVBroadcast-1.5.6-1.pkg'
+              assert member.file_size == 515324 and not member.is_dir()
+              assert not stat.S_ISLNK(member.external_attr >> 16)
+              candidate = zip_file.read(member)
+          expected_pkg = 'ec8a2adf6210b3cff5c0722d3b20772e57485f47d41344668738dfd2526e017f'
+          assert hashlib.sha256(candidate).hexdigest() == expected_pkg
+          (Path('dist/pkg-test') / member.filename).write_bytes(candidate)
+          Path('dist/macos-runtime/signed-input.json').write_text(json.dumps({
+              'source': head, 'producer_run': producer['id'], 'artifact': metadata['id'],
+              'artifact_zip_sha256': digest, 'signed_pkg_sha256': expected_pkg,
+          }, indent=2) + '\n')
+          PY
+          candidate=dist/pkg-test/NVBroadcast-1.5.6-1.pkg
+          /usr/sbin/pkgutil --check-signature "$candidate" 2>&1 | tee dist/macos-runtime/signed-package-signature.txt
+          /usr/bin/xcrun stapler validate "$candidate" 2>&1 | tee dist/macos-runtime/stapler.txt
+          /usr/sbin/spctl --assess --type install -vv "$candidate" 2>&1 | tee dist/macos-runtime/gatekeeper.txt
+          grep -F 'source=Notarized Developer ID' dist/macos-runtime/gatekeeper.txt
+          test ! -e /opt/nvbroadcast
+          if /usr/sbin/pkgutil --pkg-info com.doczeus.nvbroadcast >/dev/null 2>&1; then
+            echo 'The hosted fixture already has an NV Broadcast package receipt.' >&2
+            exit 1
+          fi
+
+      - name: Prepare package destination on the disposable runner
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]
+          mkdir -p dist/macos-runtime
+          /bin/ls -lde /opt /usr /usr/local /usr/local/bin \
+            > dist/macos-runtime/destination-access-before.txt 2>&1 || true
+          # This image makes /usr/local/bin runner-owned and group-writable.
+          # Prepare only that directory for the package's admin-owned profile.
+          # The production installer never changes existing ownership or ACLs.
+          for directory in /usr /usr/local /usr/local/bin; do
+            if [[ -L "$directory" ]]; then
+              echo "::error::Refusing redirected runner package destination: $directory"
+              exit 1
+            fi
+          done
+          sudo /usr/bin/install -d -o root -g wheel -m 755 /usr/local/bin
+          [[ "$(/usr/bin/stat -f '%u %Lp' /usr/local/bin)" == '0 755' ]]
+          /bin/ls -lde /opt /usr /usr/local /usr/local/bin \
+            > dist/macos-runtime/destination-access-prepared.txt
+
+      - name: Install package and provision runtime as the user
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          packages=(dist/pkg-test/*.pkg)
+          (( ${#packages[@]} == 1 ))
+          mkdir -p dist/macos-runtime
+          /bin/ls -lde /opt /usr /usr/local /usr/local/bin \
+            > dist/macos-runtime/destination-access.txt 2>&1 || true
+          sudo /usr/sbin/installer -verboseR -dumplog -pkg "${packages[0]}" -target / \
+            2>&1 | tee dist/macos-runtime/installer.log
+          /usr/sbin/pkgutil --pkg-info-plist com.doczeus.nvbroadcast > dist/macos-runtime/installed-receipt.plist
+          /opt/homebrew/opt/python@3.13/bin/python3.13 - <<'PY'
+          import hashlib
+          import json
+          from pathlib import Path
+          import plistlib
+          import stat
+          import subprocess
+
+          root = Path('/opt/nvbroadcast')
+          out = Path('dist/macos-runtime')
+          receipt = plistlib.loads((out / 'installed-receipt.plist').read_bytes())
+          assert receipt['pkgid'] == 'com.doczeus.nvbroadcast', receipt
+          assert receipt['pkg-version'] == '1.5.6.1', receipt
+          assert receipt['volume'] == '/', receipt
+          assert (root / 'macos-package-version').read_text().strip() == '1.5.6-1'
+          files = subprocess.check_output(['git', 'ls-files', '-z', '--', 'src', 'data', 'configs',
+              'pyproject.toml', 'LICENSE', 'NOTICE', 'README.md', 'CONTRIBUTORS.md',
+              'install_macos.sh', 'scripts/install_runtime_variant.py',
+              'scripts/setup_macos_runtime.sh', 'packaging/macos-runtime/inputs.json'])
+          digest = hashlib.sha256()
+          for path in sorted(root.rglob('*')):
+              assert not path.is_symlink(), path
+              if not path.is_file() or path.name == 'macos-runtime-id':
+                  continue
+              relative = path.relative_to(root).as_posix().encode()
+              payload = path.read_bytes()
+              digest.update(len(relative).to_bytes(8, 'big'))
+              digest.update(relative)
+              digest.update(stat.S_IMODE(path.stat().st_mode).to_bytes(4, 'big'))
+              digest.update(len(payload).to_bytes(8, 'big'))
+              digest.update(payload)
+          assert (root / 'macos-runtime-id').read_text().strip() == digest.hexdigest()
+          verified = {}
+          for value in files.split(b'\0'):
+              if not value:
+                  continue
+              source = Path(value.decode())
+              installed = root / source
+              if source.as_posix() == 'packaging/macos-runtime/inputs.json':
+                  installed = root / 'scripts/macos-bindings-inputs.json'
+              source_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+              assert hashlib.sha256(installed.read_bytes()).hexdigest() == source_digest, installed
+              verified[source.as_posix()] = source_digest
+          for path in [root, *root.rglob('*'), Path('/usr/local/bin/nvbroadcast')]:
+              info = path.lstat()
+              assert not path.is_symlink(), path
+              assert info.st_uid == 0 and stat.S_IMODE(info.st_mode) & 0o022 == 0, path
+          (out / 'installed-payload.json').write_text(json.dumps({
+              'version': receipt['pkg-version'], 'runtime_id': digest.hexdigest(),
+              'administrative_permissions': 'pass', 'source_sha256': verified,
+          }, indent=2) + '\n')
+          PY
+          /opt/nvbroadcast/scripts/setup_macos_runtime.sh 2>&1 | tee dist/macos-runtime/runtime-setup.log
+          package_id="$(cat /opt/nvbroadcast/macos-package-version)"
+          runtime_id="$(cat /opt/nvbroadcast/macos-runtime-id)"
+          runtime_python="$HOME/Library/Application Support/NVBroadcast/$package_id-$runtime_id/.venv/bin/python"
+          test -x "$runtime_python"
+          printf 'MACOS_RUNTIME_PYTHON=%s\n' "$runtime_python" >> "$GITHUB_ENV"
+          /usr/local/bin/nvbroadcast --help
+          "$runtime_python" -m pip check
+          # A retained compatible system binding must not hide a broken fresh
+          # Homebrew fallback. Verify actual modules/extensions in this venv.
+          "$runtime_python" - <<'PY'
+          import hashlib, importlib, importlib.metadata, json, pathlib, sys
+          prefix = pathlib.Path(sys.prefix).resolve()
+          assert (3, 13, 18) <= sys.version_info[:3] < (3, 14, 0), sys.version
+          inputs_path = pathlib.Path('/opt/nvbroadcast/scripts/macos-bindings-inputs.json')
+          inputs = json.loads(inputs_path.read_text())
+          bindings = {}
+          for name in ('gi', 'gi._gi', 'cairo', 'cairo._cairo'):
+              path = pathlib.Path(importlib.import_module(name).__file__).resolve()
+              path.relative_to(prefix)
+              bindings[name] = {'file': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+          versions = {item['name']: importlib.metadata.version(item['name']) for item in inputs['bindings']}
+          assert versions == {item['name']: item['version'] for item in inputs['bindings']}, versions
+          evidence = {'python': sys.version, 'executable': sys.executable, 'prefix': str(prefix),
+                      'private_binding_fallback_exercised': True, 'bindings': bindings, 'versions': versions,
+                      'manifest_sha256': hashlib.sha256(inputs_path.read_bytes()).hexdigest()}
+          pathlib.Path('dist/macos-runtime/native-bindings.json').write_text(json.dumps(evidence, indent=2) + '\n')
+          print(json.dumps(evidence, indent=2))
+          PY
+
+      - name: Validate actual imports, CPU inference and generated recording
+        run: |
+          mkdir -p dist/macos-runtime
+          "$MACOS_RUNTIME_PYTHON" scripts/validate_macos_runtime.py \
+            --output dist/macos-runtime/qualification.json
+
+      - name: Check macOS audio routing without devices
+        env:
+          PYTHONPATH: src
+        run: |
+          "$MACOS_RUNTIME_PYTHON" -m unittest -v tests.test_macos_audio
+
+      - name: Upload installed-runtime qualification
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: signed-macos-runtime-qualification
+          retention-days: 14
+          path: dist/macos-runtime
+          if-no-files-found: ignore
