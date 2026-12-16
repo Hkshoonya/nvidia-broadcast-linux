@@ -59,6 +59,9 @@ is the current public release.
 - **Keep Meeting transcription audio flowing.** Meeting checks the selected
   microphone and keeps an idle speaker monitor from stalling its recording
   clock. ([#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253))
+- **Keep Meeting transcription setup compatible.** Native installation, Snap
+  builds, and in-app setup use dependencies compatible with Faster Whisper
+  1.2.1, including Tokenizers below 1.0.
 - **Preserve settings after interrupted saves.** Broadcast keeps the previous
   settings available while writing a replacement and recovers from the backup
   when the main file is missing or unreadable.

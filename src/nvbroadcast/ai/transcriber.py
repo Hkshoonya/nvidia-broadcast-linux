@@ -7,6 +7,7 @@ and saves complete transcript at meeting end.
 
 import os
 import re
+import shlex
 import importlib.util
 import time
 import threading
@@ -24,7 +25,11 @@ from nvbroadcast.ai.model_trust import (
     verified_model_path,
 )
 from nvbroadcast.core.platform import supports_openai_whisper_python
-from nvbroadcast.runtime.variants import FASTER_WHISPER_VERSION
+from nvbroadcast.runtime.variants import (
+    FASTER_WHISPER_REQUIREMENT,
+    FASTER_WHISPER_SUPPORT_REQUIREMENTS,
+    FASTER_WHISPER_VERSION,
+)
 
 
 _WORKER_BACKEND = ""
@@ -136,14 +141,9 @@ def _missing_backend_help(preference: str = "auto") -> str:
             "Run: pip install openai-whisper  "
             "(advanced optional backend; startup keeps it isolated from the GUI process)"
         )
-    if preference == "faster-whisper":
-        return (
-            "Run: pip install --no-deps faster-whisper && "
-            "pip install ctranslate2 huggingface-hub httpx tokenizers soundfile av tqdm"
-        )
     return (
-        "Run: pip install --no-deps faster-whisper && "
-        "pip install ctranslate2 huggingface-hub httpx tokenizers soundfile av tqdm"
+        f"Run: pip install --no-deps {FASTER_WHISPER_REQUIREMENT} && "
+        + shlex.join(("pip", "install", *FASTER_WHISPER_SUPPORT_REQUIREMENTS))
     )
 
 

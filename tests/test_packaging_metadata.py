@@ -1719,6 +1719,9 @@ yum() { repo_install "$@"; }
         )[0]
         self.assertNotIn("onnxruntime", python_packages)
         self.assertNotIn("faster-whisper", python_packages)
+        self.assertIn("- ctranslate2>=4.0,<5\n", python_packages)
+        self.assertIn("- huggingface-hub>=0.21\n", python_packages)
+        self.assertIn("- tokenizers>=0.13,<1\n", python_packages)
         self.assertIn("Installing sole amd64 CUDA runtime owner", snapcraft)
         self.assertIn("Installing sole arm64 CPU runtime owner", snapcraft)
         self.assertIn("arm64 Snap build stays portable and CPU-safe", snapcraft)
@@ -2002,7 +2005,9 @@ esac
         metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
         installer = (REPO_ROOT / "scripts" / "install_runtime_variant.py").read_text()
         support = metadata["project"]["optional-dependencies"]["meeting-support"]
-        self.assertIn("ctranslate2", support)
+        self.assertIn("ctranslate2>=4.0,<5", support)
+        self.assertIn("huggingface-hub>=0.21", support)
+        self.assertIn("tokenizers>=0.13,<1", support)
         self.assertIn("httpx", support)
         self.assertNotIn("faster-whisper", support)
         self.assertFalse(any(item.startswith("openai-whisper") for item in support))

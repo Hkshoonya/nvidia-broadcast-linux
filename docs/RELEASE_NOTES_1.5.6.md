@@ -87,6 +87,10 @@ the recording clock independent of an idle PulseAudio monitor. The installed
 Flatpak retest covered an alternate microphone and both idle and active
 speaker monitors with generated audio. [#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253)
 
+Meeting runtime setup uses dependencies supported by the bundled Faster
+Whisper 1.2.1 backend. The native installers, Snap build, and in-app setup
+select a compatible Tokenizers release and retain the selected ONNX Runtime.
+
 ## Settings recovery
 
 An interrupted save leaves the previous settings file available until the new

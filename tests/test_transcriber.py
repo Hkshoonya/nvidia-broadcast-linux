@@ -217,8 +217,11 @@ class MeetingTranscriberTests(unittest.TestCase):
 
     def test_auto_missing_backend_help_uses_complete_faster_whisper_recipe(self):
         help_text = _missing_backend_help("auto")
-        self.assertIn("pip install --no-deps faster-whisper", help_text)
-        self.assertIn("pip install ctranslate2 huggingface-hub httpx tokenizers soundfile av tqdm", help_text)
+        self.assertIn("pip install --no-deps faster-whisper==1.2.1", help_text)
+        self.assertIn("'ctranslate2>=4.0,<5'", help_text)
+        self.assertIn("'huggingface-hub>=0.21'", help_text)
+        self.assertIn("'tokenizers>=0.13,<1'", help_text)
+        self.assertIn("'av>=16,<17'", help_text)
 
     def test_start_returns_false_when_initialize_fails(self):
         transcriber = MeetingTranscriber("base")

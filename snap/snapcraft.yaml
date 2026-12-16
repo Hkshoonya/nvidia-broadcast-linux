@@ -137,10 +137,11 @@ parts:
       - protobuf>=6.33.5,<7
       - onnx>=1.22.0
       - click>=8.3.3
-      - ctranslate2
-      - huggingface-hub
+      # Match the separately installed transcription backend's requirements.
+      - ctranslate2>=4.0,<5
+      - huggingface-hub>=0.21
       - httpx
-      - tokenizers
+      - tokenizers>=0.13,<1
       - soundfile
       - av>=16,<17
       - scipy
