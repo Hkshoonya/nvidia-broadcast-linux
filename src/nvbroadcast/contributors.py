@@ -130,6 +130,12 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         summary="Source runtime isolation and cuDNN sub-library compatibility.",
         evidence=_pull_requests(221, 222),
     ),
+    Contributor(
+        "SujalMeghwal", "SujalMeghwal", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Runtime reliability",),
+        summary="Atomic settings saves and backup recovery.",
+        evidence=_pull_requests(256),
+    ),
 )
 
 CONTRIBUTOR_GITHUB_LOGINS = frozenset(

@@ -198,6 +198,17 @@ Source runtime isolation and cuDNN sub-library compatibility.
   supplied different cuDNN libraries, then kept the versioned sub-library loads
   within the selected wheel ([#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222)).
 
+### SujalMeghwal ([@SujalMeghwal](https://github.com/SujalMeghwal))
+
+**Areas:** Runtime reliability.
+
+Atomic settings saves and backup recovery.
+
+- Reproduced settings loss from an interrupted save and from two threads
+  saving at once, then kept `config.toml` in place during saves and restored
+  settings from the backup when the main file was missing
+  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)).
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,
