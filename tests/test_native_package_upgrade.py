@@ -193,6 +193,25 @@ class NativePackageUpgradeTests(unittest.TestCase):
             "bash", str(self.output), "1');bad"], capture_output=True, text=True)
         self.assertNotEqual(comparison.returncode, 0)
 
+    def test_debian_offline_apt_methods_are_local_only(self):
+        self.render()
+        subprocess.run(
+            [
+                "bash", "-c",
+                'source "$1"; WORK_DIR="$2"; prepare_offline_apt_methods',
+                "bash", str(self.output), str(self.root),
+            ],
+            check=True,
+        )
+
+        self.assertEqual(
+            (self.root / "apt-local.conf").read_text(), "#clear Dir::Bin::Methods;\n"
+        )
+        methods = self.root / "apt-methods"
+        self.assertEqual({p.name for p in methods.iterdir()}, {"file", "copy", "store"})
+        for method in methods.iterdir():
+            self.assertEqual(method.readlink(), Path("/usr/lib/apt/methods") / method.name)
+
     def test_renderer_rejects_unsafe_rpm_dist_suffix(self):
         unsafe_rpm = self.rpm.with_name("nvbroadcast-9.8.7-1.fc43;bad.noarch.rpm")
         self.rpm.rename(unsafe_rpm)
