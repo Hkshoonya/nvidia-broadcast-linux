@@ -1,5 +1,6 @@
 """Busy-camera retries and the GPU JPEG start-up grace window (#255)."""
 
+import errno
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -83,6 +84,40 @@ class CameraBusyRetryTests(unittest.TestCase):
             pipeline._on_error(None, self._busy(source))
         self.assertEqual(pipeline._camera_busy_retries, 1)
         timeout_add.assert_called_once()
+
+    def test_v4l2_busy_open_retries_without_changing_format(self):
+        pipeline, source = self._pipeline(candidates=("mjpeg", "raw"))
+        source.get_factory.return_value.get_name.return_value = "v4l2src"
+        msg = self._open_failed(source, errno.EBUSY)
+        with mock.patch.object(pipeline, "_queue_rebuild") as rebuild:
+            pipeline._on_error(None, msg)
+        self.assertEqual(pipeline._camera_busy_retries, 1)
+        self.assertEqual(pipeline._capture_format, "mjpeg")
+        self.assertFalse(pipeline._gpu_path_demoted)
+        rebuild.assert_called_once_with()
+
+    def test_unrelated_open_errors_keep_format_fallback(self):
+        for factory, system_error in (("v4l2src", errno.EACCES), ("other", errno.EBUSY)):
+            with self.subTest(factory=factory, errno=system_error):
+                pipeline, source = self._pipeline(candidates=("mjpeg", "raw"))
+                source.get_factory.return_value.get_name.return_value = factory
+                with mock.patch.object(pipeline, "_queue_rebuild"):
+                    pipeline._on_error(None, self._open_failed(source, system_error))
+                self.assertEqual(pipeline._camera_busy_retries, 0)
+                self.assertEqual(pipeline._capture_format, "raw")
+
+    @staticmethod
+    def _open_failed(source, system_error):
+        msg = mock.Mock(src=source)
+        msg.parse_error.return_value = (
+            GLib.Error.new_literal(
+                Gst.resource_error_quark(),
+                "Could not open device for reading and writing.",
+                int(Gst.ResourceError.OPEN_READ_WRITE),
+            ),
+            f"v4l2_calls.c: gst_v4l2_open ():\nsystem error: {GLib.strerror(system_error)}",
+        )
+        return msg
 
     def test_rebuild_waits_for_the_busy_delay_after_teardown(self):
         pipeline = VideoPipeline()
