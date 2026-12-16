@@ -62,8 +62,19 @@ class MeetingAudioCapture:
         self._error_callback = callback
 
     def build(self, mic_device: str, speaker_device: str, output_path: str):
-        source_backend, source_error = (probe_audio_source(mic_device) if IS_MACOS
-                                        else probe_audio_source())
+        source_backend, source_error = (
+            probe_audio_source(mic_device) if mic_device or IS_MACOS else probe_audio_source()
+        )
+        warnings = []
+        if (source_backend is None and not IS_MACOS and mic_device.isdigit()
+                and not resolve_pulse_source_name(mic_device)):
+            # Old Pulse settings stored an index that can disappear. Keep
+            # their warned default route without replacing a named selection.
+            default_backend, _ = probe_audio_source()
+            if default_backend == "pulsesrc":
+                source_backend = default_backend
+                mic_device = ""
+                warnings.append("saved microphone unavailable; using default")
         if source_backend is None:
             raise RuntimeError(f"No usable meeting audio source: {source_error}")
         self._source_backend = source_backend
@@ -77,10 +88,9 @@ class MeetingAudioCapture:
             print(f"[NV Broadcast Meeting] {self._route_warning}")
         elif source_backend == "pulsesrc":
             mic_target = resolve_pulse_source_name(mic_device)
+            if mic_device and not mic_target:
+                raise RuntimeError("Selected microphone is unavailable")
             speaker_target = resolve_speaker_monitor_name(speaker_device)
-            warnings = []
-            if mic_device.isdigit() and not mic_target:
-                warnings.append("saved microphone unavailable; using default")
             if speaker_device.isdigit() and not speaker_target:
                 warnings.append("saved speaker unavailable; WAV captures microphone only")
             self._route_warning = "; ".join(warnings)
@@ -158,6 +168,9 @@ class MeetingAudioCapture:
         source = Gst.ElementFactory.make(self._source_backend, f"{name}-src")
         if source is None:
             raise RuntimeError(f"Meeting audio source missing: {self._source_backend}")
+        # An idle speaker monitor can stall the clock for both audio branches.
+        if name == "speaker" and source.find_property("provide-clock") is not None:
+            source.set_property("provide-clock", False)
         if target:
             source.set_property(
                 "device" if self._source_backend in ("pulsesrc", "osxaudiosrc") else "target-object",
