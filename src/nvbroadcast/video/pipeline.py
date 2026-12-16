@@ -49,6 +49,12 @@ _CAMERA_BUSY_RETRY_DELAYS = (0.5, 1.0, 2.0, 4.0)
 _GPU_JPEG_STARTUP_GRACE_FRAMES = 10
 
 
+@dataclass(frozen=True, slots=True)
+class EffectFrame:
+    data: bytes
+    processed: bool
+
+
 @dataclass(frozen=True)
 class _RecordingFrameTime:
     session: int
@@ -423,6 +429,7 @@ class VideoPipeline:
         return "jpegdec"
 
     def set_effect_callback(self, callback):
+        """Register a BGRA callback returning bytes, EffectFrame or None."""
         self._effect_callback = callback
 
     def set_frame_processor(self, processor, plan_callback,
@@ -723,6 +730,7 @@ class VideoPipeline:
                 pass
 
     def build(self, vcam_enabled: bool = True) -> None:
+        self._note_effect_result(False)
         self._vcam_enabled = vcam_enabled
         self._vcam_failed = False
 
@@ -992,6 +1000,26 @@ class VideoPipeline:
         """Change effects throttle at runtime — no pipeline restart needed."""
         self._effects_fps = min(efps, self._fps)
 
+    def _run_effect_callback(
+        self, frame: bytes, width: int, height: int
+    ) -> tuple[bytes, bool]:
+        callback = self._effect_callback
+        if callback is None:
+            return frame, False
+        try:
+            output = callback(frame, width, height)
+            if isinstance(output, EffectFrame):
+                processed = output.processed
+                output = output.data
+            else:
+                processed = output is not frame
+            if output is None or len(output) != width * height * 4:
+                return frame, False
+            return output, processed
+        except Exception as exc:
+            self._report_effect_error(exc)
+            return frame, False
+
     def _on_effects_sample(self, appsink, capture_generation=None):
         """Capture callback — composites EVERY frame inline for zero edge lag.
 
@@ -1037,6 +1065,7 @@ class VideoPipeline:
             # Paused: push frozen frame, skip all processing
             output = self._frozen_frame if self._paused else None
             if output is not None:
+                self._note_effect_result(False)
                 appsrc = self._vcam_appsrc
                 if self._vcam_enabled and self._running:
                     if appsrc:
@@ -1057,18 +1086,8 @@ class VideoPipeline:
                     self._submit_alpha_frame(frame_data, self._width, self._height)
 
             # Inline: composite current frame with latest alpha + all light effects
-            if self._effect_callback:
-                try:
-                    output = self._effect_callback(frame_data, self._width, self._height)
-                    if output is None or len(output) != expected:
-                        output = frame_data
-                    else:
-                        self._note_effect_success()
-                except Exception as e:
-                    self._report_effect_error(e)
-                    output = frame_data
-            else:
-                output = frame_data
+            output, processed = self._run_effect_callback(
+                frame_data, self._width, self._height)
 
             self._tick_output_frame()
 
@@ -1092,6 +1111,7 @@ class VideoPipeline:
             if self._recording and self._rec_appsrc:
                 self._push_recording_frame(output, buf_duration, capture_time=capture_time)
 
+            self._note_effect_result(processed)
             return Gst.FlowReturn.OK
         finally:
             with self._callback_lock:
@@ -1128,6 +1148,7 @@ class VideoPipeline:
                     frozen is not None and not (self._vcam_enabled and self._vcam_appsrc)
                 ):
                     self._mark_capture_started()
+                    self._note_effect_result(False)
                     if frozen_yuy2 is not None:
                         self._push_yuy2_bytes(frozen_yuy2, buf_pts, buf_duration)
                     if frozen is not None and self._recording and self._rec_appsrc:
@@ -1144,6 +1165,7 @@ class VideoPipeline:
                 height = s.get_value("height")
                 negotiated_size = (width, height)
                 if proc is None:
+                    self._note_effect_result(False)
                     self._replay_last_yuy2(
                         negotiated_size, buf_pts, buf_duration)
                     return Gst.FlowReturn.OK
@@ -1181,7 +1203,8 @@ class VideoPipeline:
 
                 if gpu_pure:
                     try:
-                        proc.composite(mirror=mirror, inline_inference=inline)
+                        processed = proc.composite(
+                            mirror=mirror, inline_inference=inline)
                     except CancelledError:
                         # Quit cancelled this frame. Do not publish source pixels
                         # or bridge the gap with a frame under the cancelled PTS.
@@ -1197,20 +1220,9 @@ class VideoPipeline:
                     if (self._alpha_worker_enabled and self._alpha_callback
                             and inference_due):
                         self._submit_alpha_frame(frame_bytes, width, height)
-                    output = None
-                    if self._effect_callback:
-                        try:
-                            output = self._effect_callback(
-                                frame_bytes, width, height)
-                            if output is not None and \
-                                    len(output) != width * height * 4:
-                                output = None
-                            elif output is not None:
-                                self._note_effect_success()
-                        except Exception as e:
-                            self._report_effect_error(e)
-                            output = None
-                    if output is not None and output is not frame_bytes:
+                    output, processed = self._run_effect_callback(
+                        frame_bytes, width, height)
+                    if output is not frame_bytes:
                         proc.set_output_bgra(output)
 
                 # BGRA copy only for consumers that actually need one.
@@ -1242,6 +1254,7 @@ class VideoPipeline:
                     appsrc.emit("push-buffer", vcam_buf)
 
                 self._gpu_path_errors = 0
+                self._note_effect_result(processed)
                 self._tick_output_frame()
                 return Gst.FlowReturn.OK
             except _GpuJpegStartupFrame as e:
@@ -1255,6 +1268,7 @@ class VideoPipeline:
                         pass
                 return Gst.FlowReturn.OK
             except Exception as e:
+                self._note_effect_result(False)
                 if isinstance(e, _GpuPathFatal):
                     self._gpu_path_errors = 3
                 else:
@@ -2369,8 +2383,11 @@ class VideoPipeline:
             if callback is not None:
                 GLib.idle_add(callback, self, str(exc) or type(exc).__name__)
 
-    def _note_effect_success(self) -> None:
+    def _note_effect_result(self, processed: bool) -> None:
         if not self._effect_failing:
+            return
+        if not processed:
+            self._effect_ok_frames = 0
             return
         self._effect_ok_frames += 1
         if self._effect_ok_frames < self._EFFECT_RECOVERY_FRAMES:
