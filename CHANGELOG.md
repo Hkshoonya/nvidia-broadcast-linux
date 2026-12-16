@@ -59,6 +59,10 @@ is the current public release.
 - **Keep Meeting transcription audio flowing.** Meeting checks the selected
   microphone and keeps an idle speaker monitor from stalling its recording
   clock. ([#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253))
+- **Preserve settings after interrupted saves.** Broadcast keeps the previous
+  settings available while writing a replacement and recovers from the backup
+  when the main file is missing or unreadable.
+  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256))
 - **Fix virtual camera setup on minimal Linux systems.** The DEB and the
   source setup create the directories needed to save module configuration.
   ([#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),

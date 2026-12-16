@@ -69,6 +69,7 @@
           <li>Reduce virtual microphone backlog and show readable input names</li>
           <li>Recover the selected microphone when the audio connection can be restored</li>
           <li>Keep Meeting transcription audio flowing with the selected microphone</li>
+          <li>Preserve settings and recover backups after interrupted saves</li>
           <li>Explain when restoring audio requires quitting and reopening Broadcast</li>
           <li>Keep usable cameras from partial device listings and frozen video in recordings</li>
           <li>Use current Eye Contact landmarks when ready</li>

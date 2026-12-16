@@ -87,6 +87,15 @@ the recording clock independent of an idle PulseAudio monitor. The installed
 Flatpak retest covered an alternate microphone and both idle and active
 speaker monitors with generated audio. [#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253)
 
+## Settings recovery
+
+An interrupted save leaves the previous settings file available until the new
+file is ready. If the main settings file is missing or unreadable, Broadcast
+loads the last usable backup, including after an interrupted save in a previous
+version. Profile names and custom background paths can contain quotes and
+backslashes. [@SujalMeghwal](https://github.com/SujalMeghwal) contributed the
+settings save and recovery fix. [#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)
+
 ## Linux compatibility
 
 The DEB, source installer and standalone virtual camera setup create missing
