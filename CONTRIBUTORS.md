@@ -202,22 +202,16 @@ Source runtime isolation and cuDNN sub-library compatibility.
 
 ### SujalMeghwal ([@SujalMeghwal](https://github.com/SujalMeghwal))
 
-**Areas:** Runtime reliability; Camera recovery.
+**Areas:** Runtime reliability.
 
-Settings save safety, clean shutdown, busy-camera recovery and effect failure reporting.
+Atomic settings saves and backup recovery.
 
 - Reproduced settings loss from an interrupted save and from two threads
-  saving at once, then kept `config.toml` in place while saving
-  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)), and made the application quit through its
-  shutdown path on SIGTERM and SIGINT
-  ([#257](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/257)).
-- Retried a busy camera in the same mode instead of changing its format or
-  frame path, and skipped unreadable JPEG frames at stream start
-  ([#258](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/258)).
-- Reported effect failures after the first frames and counted FPS on the GPU
-  frame path ([#259](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/259),
-  [#260](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/260)).
+  saving at once, then kept `config.toml` in place during saves and restored
+  settings from the backup when the main file was missing
+  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)).
 
+## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,
 documentation suggestions, and feature discussions also shape NV Broadcast.
