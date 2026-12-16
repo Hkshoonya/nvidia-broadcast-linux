@@ -175,6 +175,37 @@ class EffectFailureReportingTests(unittest.TestCase):
         self.assertEqual(idle_add.call_count, 2)
         idle_add.assert_called_with(pipeline._effect_error_callback, pipeline, None)
 
+    def test_pause_before_a_frozen_frame_exists_breaks_recovery(self):
+        for native_gpu in (False, True):
+            with self.subTest(native_gpu=native_gpu), mock.patch(
+                "nvbroadcast.video.pipeline.GLib.idle_add"
+            ) as idle_add:
+                pipeline = self._pipeline()
+                pipeline._width, pipeline._height = 2, 1
+                pipeline._running = True
+                pipeline._vcam_appsrc = mock.Mock()
+                effect = mock.Mock(return_value=EffectFrame(b"\x02" * 8, True))
+                consume = pipeline._on_effects_sample
+                if native_gpu:
+                    proc = mock.Mock()
+                    proc.configure.return_value = True
+                    proc.composite = effect = mock.Mock(return_value=True)
+                    proc.download_yuy2.return_value = memoryview(b"\x03" * 4)
+                    pipeline.set_frame_processor(proc, lambda: (True, False, True))
+                    consume = pipeline._on_effects_sample_gpu
+                else:
+                    pipeline.set_effect_callback(effect)
+
+                pipeline._report_effect_error(RuntimeError("generated failure"))
+                for _ in range(29):
+                    pipeline._note_effect_result(True)
+                pipeline.set_paused(True)
+                self.assertIsNone(pipeline._frozen_frame)
+                self.assertEqual(consume(self._appsink()), Gst.FlowReturn.OK)
+                effect.assert_called_once()
+                self.assertEqual(idle_add.call_count, 1)
+                self.assertEqual(pipeline._effect_ok_frames, 0)
+
     def test_app_distinguishes_missing_matte_from_byte_identical_composite(self):
         import numpy as np
 

@@ -1027,7 +1027,8 @@ class VideoPipeline:
             self._frame_count += 1
 
             # Paused: push frozen frame, skip all processing
-            output = self._frozen_frame if self._paused else None
+            paused = self._paused
+            output = self._frozen_frame if paused else None
             if output is not None:
                 self._note_effect_result(False)
                 appsrc = self._vcam_appsrc
@@ -1073,7 +1074,7 @@ class VideoPipeline:
             if self._recording and self._rec_appsrc:
                 self._push_recording_frame(output, buf_duration, capture_time=capture_time)
 
-            self._note_effect_result(processed)
+            self._note_effect_result(processed and not paused)
             return Gst.FlowReturn.OK
         finally:
             with self._callback_lock:
@@ -1103,7 +1104,8 @@ class VideoPipeline:
             buf_duration = buf.duration
 
             # Replay the BGRA recording frame independently of virtual-camera output.
-            if self._paused:
+            paused = self._paused
+            if paused:
                 frozen = self._frozen_frame
                 frozen_yuy2 = self._frozen_yuy2
                 if frozen_yuy2 is not None or (
@@ -1202,7 +1204,7 @@ class VideoPipeline:
                     appsrc.emit("push-buffer", vcam_buf)
 
                 self._gpu_path_errors = 0
-                self._note_effect_result(processed)
+                self._note_effect_result(processed and not paused)
                 return Gst.FlowReturn.OK
             except Exception as e:
                 self._note_effect_result(False)
