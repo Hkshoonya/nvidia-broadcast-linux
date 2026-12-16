@@ -446,8 +446,23 @@ let
     '';
   });
 
+  # ONNX 1.22's reference casts to 2-bit and 4-bit integers rely on the
+  # conversion semantics in ml-dtypes 0.6. Keep that input local to ONNX.
+  onnxMlDtypes = pythonPackages.ml-dtypes.overridePythonAttrs (old: {
+    version = "0.6.0";
+    src = fetchurl {
+      url = "https://files.pythonhosted.org/packages/12/72/307d7c4bd0600601c7133fba5cb78af7db968152951c1cd473abb1cda782/ml_dtypes-0.6.0.tar.gz";
+      hash = "sha256-XmAlHTLO1VmJcuTV4GovBENB+SkUAlUaP28OxE+SmbA=";
+    };
+    meta = old.meta // {
+      changelog = "https://github.com/jax-ml/ml_dtypes/releases/tag/v0.6.0";
+      license = with lib.licenses; [ asl20 mpl20 ];
+    };
+  });
+
   pythonOnnx = (pythonPackages.onnx.override {
     onnx = onnx_1_22;
+    ml-dtypes = onnxMlDtypes;
     protobuf = pythonPackages.protobuf6;
   }).overridePythonAttrs (_: {
     enabledTestPaths = [ "onnx/test" ];
