@@ -78,6 +78,15 @@ slow or unavailable network no longer holds the window open while the
 model request retries.
 ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
 
+## Meeting transcription audio
+
+Meeting checks the selected microphone before starting the transcription WAV.
+A working selected mic can record even when the system default supplies no
+audio. The speaker monitor can join the mix when audio resumes. Meeting keeps
+the recording clock independent of an idle PulseAudio monitor. The installed
+Flatpak retest covered an alternate microphone and both idle and active
+speaker monitors with generated audio. [#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253)
+
 ## Linux compatibility
 
 The DEB, source installer and standalone virtual camera setup create missing

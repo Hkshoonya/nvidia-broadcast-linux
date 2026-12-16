@@ -56,6 +56,9 @@ is the current public release.
 - **Quit promptly during meeting model setup.** Closing Broadcast cancels a
   meeting model that is still loading, including when network requests are
   retrying. ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
+- **Keep Meeting transcription audio flowing.** Meeting checks the selected
+  microphone and keeps an idle speaker monitor from stalling its recording
+  clock. ([#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253))
 - **Fix virtual camera setup on minimal Linux systems.** The DEB and the
   source setup create the directories needed to save module configuration.
   ([#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),

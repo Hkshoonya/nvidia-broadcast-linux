@@ -68,6 +68,7 @@
         <ul>
           <li>Reduce Linux virtual microphone backlog and show readable input names</li>
           <li>Recover the virtual microphone after supported audio-server restarts</li>
+          <li>Keep Meeting transcription audio flowing with the selected microphone</li>
           <li>Keep usable cameras from partial device listings and frozen video in recordings</li>
           <li>Use current Eye Contact landmarks when ready</li>
           <li>Restore the previous native runtime after failed upgrade provisioning</li>
