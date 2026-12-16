@@ -27,7 +27,8 @@ Usage: sudo ./nvbroadcast-native-upgrade [--offline] /path/to/package.deb
 
 Installs the exact NV Broadcast ${TARGET_VERSION}-${TARGET_REVISION} native
 release artifact and safely migrates affected older package scripts.
-Use --offline when native OS prerequisites are already installed or cached.
+Use --offline to restrict the OS package manager to local dependencies.
+Stock packages may still need network access to provision their Python runtime.
 EOF
 }
 
@@ -165,12 +166,20 @@ verify_private_native_runtime() {
     esac
 }
 
+prepare_offline_apt_methods() {
+    # APT's --no-download also skips acquiring the staged local DEB. Allow
+    # local archives and cached dependencies while excluding network methods.
+    mkdir -- "$WORK_DIR/apt-methods"
+    ln -s -- /usr/lib/apt/methods/{file,copy,store} "$WORK_DIR/apt-methods/"
+    # APT checks per-method overrides before its base methods directory.
+    printf '#clear Dir::Bin::Methods;\n' > "$WORK_DIR/apt-local.conf"
+}
+
 install_debian_package() {
     local source="$1"
     local package_name package_version package_arch status installed_version
     local installed_after
     local -a offline_options=()
-    [[ "$OFFLINE" != true ]] || offline_options+=(--no-download)
 
     need_command apt-get
     need_command dpkg
@@ -194,6 +203,14 @@ install_debian_package() {
     dpkg --compare-versions "$installed_version" lt "$package_version" || \
         die "target $package_version is not newer than installed version $installed_version"
 
+    if [[ "$OFFLINE" == true ]]; then
+        prepare_offline_apt_methods
+        offline_options+=(
+            -c "$WORK_DIR/apt-local.conf"
+            -o "Dir::Bin::Methods=$WORK_DIR/apt-methods/"
+            -o APT::Get::Fix-Missing=false
+        )
+    fi
     patch_legacy_debian_prerm /var/lib/dpkg/info/nvbroadcast.prerm
     printf 'NV Broadcast upgrade: installing verified DEB %s over %s.\n' \
         "$package_version" "$installed_version"
