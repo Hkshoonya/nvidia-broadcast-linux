@@ -88,6 +88,7 @@ class FusedOverlayFallbackTests(unittest.TestCase):
             "process_frame_array", "prepare_alpha", "_prepare_input_frame",
             "_prepare_alpha_serial", "composite_prepared",
             "composite_only_array", "process_frame_gpu", "composite_only_gpu",
+            "_composite_device_frame",
             "_submit_replace_despill", "_replace_despill_result",
             "_replace_foreground",
         }
@@ -261,6 +262,9 @@ class FusedOverlayFallbackTests(unittest.TestCase):
                 self.effects.last_output_face_overlay = (True, True)
                 self.assertIsNone(getattr(self.effects, method)(frame, 12, 8))
                 self.assertEqual(self.effects.last_output_face_overlay, (False, False))
+        # Replace without a CPU frame can still use a loaded image; with
+        # neither, the core has no background to composite onto.
+        self.effects._bg_image = None
         self.effects.last_output_face_overlay = (True, True)
         self.assertIsNone(self.effects._composite_fused_gpu(frame, self.alpha, 12, 8))
         self.assertEqual(self.effects.last_output_face_overlay, (False, False))
