@@ -1,0 +1,11 @@
+--- a/tests/soft/exclusive/test_publication_cleanup.py
++++ b/tests/soft/exclusive/test_publication_cleanup.py
+@@ -331,6 +331,4 @@
+         "filelock._soft._exclusive._publication.unlink_path",
+-        new=mocker.create_autospec(
+-            filelock._soft._exclusive._publication.unlink_path,
+-            side_effect=PermissionError(EACCES, "handle still open"),
+-        ),
++        autospec=True,
++        side_effect=PermissionError(EACCES, "handle still open"),
+     )

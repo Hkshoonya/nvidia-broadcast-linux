@@ -1,0 +1,24 @@
+--- a/tests/unit/activation/test_bash.py
++++ b/tests/unit/activation/test_bash.py
+@@ -645,9 +645,9 @@
+ @pytest.mark.parametrize(
+     ("name", "expected_output", "error"),
+     [
+-        pytest.param("moved%func", "1|/usr/bin:/bin|unset", "shell PATH option", id="option"),
+-        pytest.param("moved:split", "1|/usr/bin:/bin|unset", "PATH separator", id="separator"),
+-        pytest.param("moved%20", "0|{env}/bin:/usr/bin:/bin|{env}", "does not exist!", id="literal-percent"),
++        pytest.param("moved%func", "1|@coreutils@/bin|unset", "shell PATH option", id="option"),
++        pytest.param("moved:split", "1|@coreutils@/bin|unset", "PATH separator", id="separator"),
++        pytest.param("moved%20", "0|{env}/bin:@coreutils@/bin|{env}", "does not exist!", id="literal-percent"),
+     ],
+ )
+ def test_bash_relocation_handles_shell_path_option(
+@@ -663,7 +663,7 @@
+             "activate",
+             str(relocated / "bin" / "activate"),
+         ],
+-        env={"PATH": "/usr/bin:/bin"},
++        env={"PATH": "@coreutils@/bin"},
+         capture_output=True,
+         text=True,
+         encoding="utf-8",
