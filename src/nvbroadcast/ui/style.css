@@ -2,34 +2,37 @@
    NV Broadcast UI theme
    by doczeus | AI Powered
 
-   Design tokens: 8px rhythm, 10px radius, system fonts, NVIDIA green accent.
+   Design tokens: 4px grid, square corners, system fonts, NVIDIA green accent.
    The palette follows Adwaita/system light or dark mode instead of forcing a
    custom dark-only theme.
+
+   Color rules: surfaces, borders and text stay neutral. NVIDIA green marks
+   the primary action and controls that are on. Red marks live output (the
+   on-air tally) and recording. Everything else uses the neutral ramp below.
    ═══════════════════════════════════════════════════════════════════════════ */
 
 /* ── Color tokens ─────────────────────────────────────────────────────────── */
 @define-color nv_green #76b900;
-@define-color nv_green_dim #5a8f00;
-@define-color nv_green_subtle rgba(118, 185, 0, 0.12);
-@define-color nv_green_hover rgba(118, 185, 0, 0.18);
+@define-color nv_green_hover #82c70a;
+@define-color nv_green_press #6aa600;
 
 @define-color bg_primary @window_bg_color;
 @define-color bg_secondary @headerbar_bg_color;
-@define-color bg_elevated @card_bg_color;
-@define-color bg_card alpha(@window_fg_color, 0.035);
-@define-color bg_card_hover alpha(@window_fg_color, 0.07);
+@define-color bg_card @card_bg_color;
+@define-color bg_raised alpha(@window_fg_color, 0.05);
+@define-color bg_raised_hover alpha(@window_fg_color, 0.09);
+@define-color bg_raised_press alpha(@window_fg_color, 0.13);
 @define-color bg_input @view_bg_color;
 
+@define-color border_subtle alpha(@window_fg_color, 0.08);
 @define-color border_default alpha(@window_fg_color, 0.12);
-@define-color border_subtle alpha(@window_fg_color, 0.07);
-@define-color border_strong alpha(@window_fg_color, 0.18);
+@define-color border_strong alpha(@window_fg_color, 0.20);
 
 @define-color text_primary @window_fg_color;
-@define-color text_secondary alpha(@window_fg_color, 0.78);
-@define-color text_tertiary alpha(@window_fg_color, 0.56);
+@define-color text_secondary alpha(@window_fg_color, 0.72);
+@define-color text_muted alpha(@window_fg_color, 0.55);
 
-@define-color danger @destructive_bg_color;
-@define-color danger_subtle rgba(229, 57, 53, 0.15);
+@define-color on_air @destructive_bg_color;
 @define-color recording @destructive_bg_color;
 
 /* GTK 4.22 derives GtkImage baselines from its font metrics. Its default 0px
@@ -48,9 +51,9 @@ window {
 
 headerbar {
     background-color: @bg_secondary;
-    border-bottom: 1px solid @border_default;
+    border-bottom: 1px solid @border_subtle;
     padding: 0 8px;
-    min-height: 44px;
+    min-height: 48px;
 }
 
 headerbar .title {
@@ -58,74 +61,110 @@ headerbar .title {
     font-size: 13px;
 }
 
-/* ── Accent buttons ───────────────────────────────────────────────────────── */
+/* ── App title ────────────────────────────────────────────────────────────── */
+.app-title {
+    font-weight: 600;
+    font-size: 14px;
+    color: @text_primary;
+}
+
+/* Carries the "by doczeus" attribution in the header and status bar. */
+.app-subtitle {
+    font-size: 11px;
+    color: @text_muted;
+}
+
+/* ── Buttons ──────────────────────────────────────────────────────────────── */
+/* One shape for every button: square, 32px tall. Transitions name their
+   properties and share one curve. */
+button {
+    border-radius: 0;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                color 150ms cubic-bezier(0.22, 1, 0.36, 1),
+                border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Primary: Start Broadcast and Update Available. */
 .suggested-action {
     background-color: @nv_green;
     color: #000000;
     font-weight: 600;
-    border-radius: 8px;
-    padding: 6px 16px;
+    min-height: 32px;
+    padding: 0 16px;
     border: none;
-    transition: all 150ms ease-out;
 }
 
 .suggested-action:hover {
-    background-color: #8ad400;
-    box-shadow: 0 2px 8px rgba(118, 185, 0, 0.3);
+    background-color: @nv_green_hover;
 }
 
 .suggested-action:active {
-    background-color: @nv_green_dim;
+    background-color: @nv_green_press;
 }
 
 .destructive-action {
-    background-color: @danger;
-    color: white;
-    font-weight: 600;
-    border-radius: 8px;
-    border: none;
-}
-
-/* Recording button */
-.recording-btn {
     background-color: @recording;
     color: @destructive_fg_color;
     font-weight: 600;
-    border-radius: 8px;
-    padding: 6px 14px;
+    min-height: 32px;
+    padding: 0 16px;
     border: none;
 }
 
+/* Secondary: Rec, Meeting Notes, Start Meeting, Pause View, Browse and the
+   other bordered actions share one look. */
+button.flat,
+.browse-btn,
 .recording-btn.idle {
-    background-color: @bg_elevated;
-    color: @text_secondary;
-    border: 1px solid @border_default;
-    /* no animation */
-}
-
-/* ── App title ────────────────────────────────────────────────────────────── */
-.app-title {
-    font-weight: 700;
-    font-size: 14px;
+    background-color: @bg_raised;
+    border: 1px solid @border_subtle;
     color: @text_primary;
-    letter-spacing: 0.3px;
+    font-size: 13px;
+    font-weight: 500;
+    min-height: 32px;
+    padding: 0 12px;
 }
 
-.app-subtitle {
-    font-size: 10px;
-    color: @nv_green;
-    opacity: 0.85;
-    letter-spacing: 0.5px;
+button.flat:hover,
+.browse-btn:hover,
+.recording-btn.idle:hover {
+    background-color: @bg_raised_hover;
+    border-color: @border_default;
 }
 
-.nv-green { color: @nv_green; }
-.nv-green-bg { background-color: @nv_green; color: #000; }
+button.flat:active,
+button.flat:checked,
+.browse-btn:active,
+.recording-btn.idle:active {
+    background-color: @bg_raised_press;
+}
+
+/* Icon-only flat buttons keep a square footprint. */
+button.flat.image-button {
+    min-width: 32px;
+    padding: 0;
+}
+
+/* Recording / meeting in progress. */
+.recording-btn {
+    background-color: @recording;
+    color: @destructive_fg_color;
+    font-size: 13px;
+    font-weight: 600;
+    min-height: 32px;
+    padding: 0 12px;
+    border: none;
+}
 
 /* ── Video preview ────────────────────────────────────────────────────────── */
+frame,
+frame > border {
+    border-radius: 0;
+}
+
 .video-preview {
-    background-color: #202323;
-    border-radius: 10px;
-    border: 1px solid @border_default;
+    background-color: #161718;
+    border: 1px solid @border_subtle;
     min-height: 160px;
 }
 
@@ -133,158 +172,168 @@ headerbar .title {
     min-height: 100px;
 }
 
-.preview-controls {
-    background-color: @bg_secondary;
-    border-radius: 0 0 10px 10px;
-    padding: 6px 12px;
-    border-top: 1px solid @border_subtle;
+.preview-empty-title {
+    color: rgba(255, 255, 255, 0.80);
+    font-size: 14px;
+    font-weight: 500;
 }
 
-.preview-controls button {
-    background: transparent;
-    border: none;
-    color: @text_secondary;
+.preview-empty-hint {
+    color: rgba(255, 255, 255, 0.50);
     font-size: 12px;
-    padding: 4px 10px;
-    border-radius: 6px;
-    transition: all 150ms ease;
 }
 
-.preview-controls button:hover {
-    background-color: @bg_card_hover;
+.preview-on-air {
+    background-color: rgba(0, 0, 0, 0.55);
+    padding: 4px 8px;
+}
+
+.preview-on-air label {
+    color: #ffffff;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+/* ── Tally lamp ───────────────────────────────────────────────────────────── */
+/* A square studio tally: grey while off air, red while the virtual camera
+   is broadcasting. Shown on the preview and at the start of the status bar. */
+.tally {
+    min-width: 8px;
+    min-height: 8px;
+    background-color: rgba(255, 255, 255, 0.32);
+}
+
+.tally.on-air {
+    background-color: @on_air;
+}
+
+.status-bar .tally {
+    background-color: alpha(@window_fg_color, 0.28);
+}
+
+.status-bar .tally.on-air {
+    background-color: @on_air;
+}
+
+.tally-label {
+    font-weight: 500;
+    color: @text_secondary;
+}
+
+.tally-label.on-air {
     color: @text_primary;
 }
 
 /* ── Section headers ──────────────────────────────────────────────────────── */
 .section-header {
-    font-weight: 700;
-    font-size: 11px;
-    color: @nv_green;
-    padding: 12px 4px 6px;
-    text-transform: uppercase;
-    letter-spacing: 1.5px;
+    font-weight: 500;
+    font-size: 13px;
+    color: @text_secondary;
+    padding: 4px 0 0;
 }
 
-/* ── Section tabs ─────────────────────────────────────────────────────────── */
+/* ── Section tabs (compact layout) ────────────────────────────────────────── */
 .section-tab {
     padding: 8px 20px;
-    font-weight: 600;
+    font-weight: 500;
     font-size: 13px;
-    border-radius: 8px;
     border: none;
     border-bottom: 2px solid transparent;
     background: transparent;
-    color: @text_tertiary;
-    transition: all 150ms ease;
+    color: @text_muted;
 }
 
 .section-tab:hover {
-    background-color: @bg_card;
+    background-color: @bg_raised;
     color: @text_secondary;
 }
 
 .section-tab:checked,
 .section-tab.active {
     color: @text_primary;
-    background-color: @nv_green_subtle;
+    background-color: transparent;
     border-bottom-color: @nv_green;
 }
 
-/* ── Effect cards — glassmorphism-inspired ─────────────────────────────────── */
+/* ── Effect cards ─────────────────────────────────────────────────────────── */
 .effect-card {
     background-color: @bg_card;
-    border-radius: 12px;
-    padding: 14px 18px;
-    margin: 4px 0;
     border: 1px solid @border_subtle;
-    transition: all 200ms ease-out;
-}
-
-.effect-card:hover {
-    background-color: @bg_card_hover;
-    border-color: @border_default;
+    padding: 8px 16px 12px;
+    margin: 0;
 }
 
 /* Collapsible card header */
 .card-header-btn {
     background: transparent;
     border: none;
-    padding: 4px 2px;
-    border-radius: 8px;
-    transition: background-color 150ms ease;
+    min-height: 36px;
+    padding: 0;
 }
 
 .card-header-btn:hover {
-    background-color: @bg_card_hover;
+    background-color: transparent;
+}
+
+.card-header-btn:hover .card-title {
+    color: @text_primary;
 }
 
 .card-chevron {
-    color: @text_tertiary;
+    color: @text_muted;
     min-width: 16px;
     min-height: 16px;
-    transition: color 150ms ease;
+    transition: color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .card-header-btn:hover .card-chevron {
     color: @text_secondary;
 }
 
-/* Active/enabled card gets accent border */
-.effect-card.active {
-    border-color: rgba(118, 185, 0, 0.3);
-    background-color: @nv_green_subtle;
-}
-
 /* Card title row */
 .card-title {
-    font-weight: 600;
+    font-weight: 500;
     font-size: 14px;
     color: @text_primary;
 }
 
-.card-subtitle {
-    font-size: 11px;
-    color: @text_tertiary;
+/* ── Field rows ───────────────────────────────────────────────────────────── */
+/* Every labelled control in a card (dropdowns, sliders, the output path and
+   the level meter) shares one label column, so their controls start on the
+   same line. */
+.field-label {
+    min-width: 96px;
+    color: @text_secondary;
 }
 
-/* ── Device selector rows ─────────────────────────────────────────────────── */
-.device-row {
-    padding: 6px 0;
-}
-
+/* Small secondary text: install notes, test status, dB readout. */
 .device-label {
     font-size: 12px;
     color: @text_secondary;
-    font-weight: 500;
-    min-width: 80px;
 }
 
 /* ── Dropdowns ────────────────────────────────────────────────────────────── */
-dropdown,
-combobox {
+dropdown > button,
+combobox > box > button {
     background-color: @bg_input;
     border: 1px solid @border_default;
-    border-radius: 8px;
-    padding: 2px 4px;
+    border-radius: 0;
     min-height: 32px;
-    transition: border-color 150ms ease;
+    padding: 0 8px;
+    font-weight: 400;
 }
 
-dropdown:focus,
-combobox:focus {
+dropdown > button:hover,
+combobox > box > button:hover {
+    border-color: @border_strong;
+}
+
+dropdown:focus-within > button,
+combobox:focus-within > box > button {
     border-color: @nv_green;
-    outline: 2px solid rgba(118, 185, 0, 0.2);
-    outline-offset: -1px;
 }
 
 /* ── Switches ─────────────────────────────────────────────────────────────── */
-switch {
-    border-radius: 14px;
-    min-width: 42px;
-    min-height: 24px;
-    transition: background-color 200ms ease;
-}
-
 switch:checked {
     background-color: @nv_green;
     background-image: none;
@@ -300,149 +349,138 @@ scale {
 }
 
 scale trough {
-    background-color: alpha(@window_fg_color, 0.08);
-    border-radius: 4px;
+    background-color: alpha(@window_fg_color, 0.10);
+    border-radius: 0;
     min-height: 4px;
 }
 
 scale trough highlight {
     background-color: @nv_green;
-    border-radius: 4px;
+    border-radius: 0;
+}
+
+scale:disabled trough highlight {
+    background-color: alpha(@window_fg_color, 0.22);
 }
 
 scale slider {
-    background-color: @nv_green;
+    background-color: white;
+    border: 1px solid alpha(@window_fg_color, 0.25);
     border-radius: 50%;
-    min-width: 16px;
-    min-height: 16px;
-    margin: -6px;
-    border: 2px solid @bg_primary;
-    box-shadow: 0 1px 3px alpha(@window_fg_color, 0.2);
-    transition: all 150ms ease;
+    min-width: 14px;
+    min-height: 14px;
+    margin: -5px;
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+    transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 scale slider:hover {
-    background-color: #8ad400;
-    box-shadow: 0 2px 6px rgba(118, 185, 0, 0.3);
+    border-color: alpha(@window_fg_color, 0.45);
+}
+
+scale value {
+    color: @text_muted;
+    font-size: 12px;
+    font-feature-settings: "tnum";
 }
 
 /* ── Text entries / inputs ────────────────────────────────────────────────── */
 entry {
     background-color: @bg_input;
     border: 1px solid @border_default;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border-radius: 0;
+    min-height: 32px;
+    padding: 0 8px;
     color: @text_primary;
-    transition: border-color 150ms ease;
+    transition: border-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-entry:focus {
+entry:focus-within {
     border-color: @nv_green;
-    outline: 2px solid rgba(118, 185, 0, 0.2);
-    outline-offset: -1px;
-}
-
-/* ── Browse / secondary buttons ───────────────────────────────────────────── */
-.browse-btn,
-button.flat {
-    background-color: @bg_elevated;
-    border: 1px solid @border_default;
-    padding: 4px 14px;
-    font-size: 12px;
-    font-weight: 500;
-    border-radius: 8px;
-    color: @text_secondary;
-    transition: all 150ms ease;
-}
-
-.browse-btn:hover,
-button.flat:hover {
-    background-color: @bg_card_hover;
-    border-color: @border_strong;
-    color: @text_primary;
+    outline: none;
 }
 
 /* ── GPU info label ───────────────────────────────────────────────────────── */
 .gpu-label {
-    font-size: 11px;
-    color: @text_tertiary;
+    font-size: 12px;
+    color: @text_secondary;
     font-family: monospace;
 }
 
-/* ── Status bar — performance overlay ─────────────────────────────────────── */
+/* ── Status bar ───────────────────────────────────────────────────────────── */
 .status-bar {
     background-color: @bg_secondary;
-    padding: 6px 16px;
-    font-size: 11px;
-    color: @text_tertiary;
+    padding: 4px 16px;
+    min-height: 24px;
+    font-size: 12px;
+    color: @text_muted;
     border-top: 1px solid @border_subtle;
-    font-family: monospace;
-}
-
-.status-active {
-    color: @nv_green;
-    font-weight: 600;
 }
 
 /* Keep the folder action within the existing compact status-bar height. */
 .recordings-menu > button {
+    background: transparent;
+    border: none;
     min-height: 18px;
     min-width: 24px;
     padding: 0 4px;
 }
 
-.status-fps {
-    color: @nv_green;
-    font-weight: 700;
-    font-family: monospace;
+.recordings-menu > button:hover {
+    background-color: @bg_raised_hover;
 }
 
 .status-gpu {
-    color: @text_secondary;
+    color: @text_muted;
     font-family: monospace;
-}
-
-.status-vram {
-    color: @text_secondary;
-    font-family: monospace;
-}
-
-.status-recording {
-    color: @recording;
-    font-weight: 700;
+    font-feature-settings: "tnum";
 }
 
 /* ── Preferences group (Adwaita native) ───────────────────────────────────── */
 preferencesgroup {
     background-color: @bg_card;
-    border-radius: 12px;
     border: 1px solid @border_subtle;
-    margin: 4px 0;
+    margin: 0;
 }
 
 preferencesgroup > box > label {
-    font-weight: 700;
-    font-size: 11px;
-    color: @nv_green;
-    text-transform: uppercase;
-    letter-spacing: 1.5px;
-    padding: 12px 18px 4px;
+    font-weight: 500;
+    font-size: 13px;
+    color: @text_secondary;
+    padding: 12px 16px 4px;
 }
 
-/* Adwaita action rows */
-row.action-row {
-    padding: 4px 18px;
-    min-height: 40px;
-    border-bottom: 1px solid @border_subtle;
+/* Adwaita action rows inside a card sit on the card's own padding: their
+   titles start on the same line as the field labels. */
+.effect-card row {
+    background: transparent;
+    min-height: 44px;
+    padding: 0;
+    border-radius: 0;
 }
 
-row.action-row:last-child {
-    border-bottom: none;
+.effect-card row > box.header {
+    margin-left: 0;
+    margin-right: 0;
+    padding-left: 0;
+    padding-right: 0;
+    min-height: 44px;
 }
 
-/* ── Expander rows ────────────────────────────────────────────────────────── */
+.effect-card row:hover,
+.effect-card row:active {
+    background-color: transparent;
+}
+
+/* A dropdown shows its selected item in an internal row; keep it out of the
+   card-row sizing above. */
+.effect-card dropdown row {
+    min-height: 0;
+}
+
+/* ── Expanders ────────────────────────────────────────────────────────────── */
 row.expander {
-    padding: 4px 18px;
+    padding: 4px 16px;
 }
 
 row.expander > box > label {
@@ -450,31 +488,49 @@ row.expander > box > label {
     color: @text_secondary;
 }
 
+expander title > arrow {
+    color: @text_muted;
+}
+
+expander title > label {
+    color: @text_secondary;
+    font-weight: 500;
+}
+
 /* ── Tooltips ─────────────────────────────────────────────────────────────── */
-tooltip {
-    background-color: @bg_elevated;
+tooltip,
+tooltip.background {
+    background-color: @bg_card;
     border: 1px solid @border_default;
-    border-radius: 8px;
-    padding: 6px 10px;
+    border-radius: 0;
+    padding: 4px 8px;
     color: @text_primary;
     font-size: 12px;
 }
 
-/* ── VU Meter ─────────────────────────────────────────────────────────────── */
-.vu-meter {
-    min-height: 8px;
-    border-radius: 4px;
+/* ── Level meter ──────────────────────────────────────────────────────────── */
+.vu-meter,
+.vu-meter trough {
+    min-height: 6px;
+    border-radius: 0;
 }
 
 .vu-meter trough {
-    background-color: alpha(@window_fg_color, 0.08);
-    border-radius: 4px;
-    min-height: 8px;
+    background-color: alpha(@window_fg_color, 0.10);
+    padding: 0;
+}
+
+.vu-meter block {
+    border-radius: 0;
+    min-height: 6px;
+}
+
+.vu-meter block.empty {
+    background-color: transparent;
 }
 
 .vu-meter block.filled {
     background-color: @nv_green;
-    border-radius: 4px;
 }
 
 .vu-meter block.filled.high {
@@ -483,13 +539,13 @@ tooltip {
 
 /* ── Scrollbars ───────────────────────────────────────────────────────────── */
 scrollbar slider {
-    background-color: alpha(@window_fg_color, 0.18);
-    border-radius: 4px;
+    background-color: alpha(@window_fg_color, 0.20);
+    border-radius: 0;
     min-width: 6px;
 }
 
 scrollbar slider:hover {
-    background-color: alpha(@window_fg_color, 0.28);
+    background-color: alpha(@window_fg_color, 0.32);
 }
 
 /* ── Separators ───────────────────────────────────────────────────────────── */
@@ -501,47 +557,34 @@ separator {
 }
 
 /* ── Popovers / menus ─────────────────────────────────────────────────────── */
-popover,
-popover.menu {
-    background-color: @bg_elevated;
+popover > contents,
+popover.menu > contents {
+    background-color: @bg_card;
     border: 1px solid @border_default;
-    border-radius: 12px;
+    border-radius: 0;
     padding: 4px;
 }
 
 popover modelbutton {
-    border-radius: 8px;
-    padding: 6px 12px;
-    transition: background-color 100ms ease;
+    border-radius: 0;
+    padding: 4px 12px;
+    min-height: 32px;
+    transition: background-color 150ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 popover modelbutton:hover {
-    background-color: @nv_green_subtle;
+    background-color: @bg_raised_hover;
 }
 
-/* ── Dialog / wizard ──────────────────────────────────────────────────────── */
-dialog,
-messagedialog {
-    background-color: @bg_elevated;
-    border-radius: 14px;
-    border: 1px solid @border_default;
+/* ── Dialogs ──────────────────────────────────────────────────────────────── */
+window.dialog,
+window.dialog.message,
+window.messagedialog,
+dialog {
+    border-radius: 0;
 }
 
-/* ── Mode badge (for processing mode indicator) ───────────────────────────── */
-.mode-badge {
-    background-color: @nv_green_subtle;
-    color: @nv_green;
-    font-size: 10px;
-    font-weight: 700;
-    padding: 2px 8px;
-    border-radius: 6px;
-    letter-spacing: 0.5px;
-    text-transform: uppercase;
+window.dialog.message .dialog-action-area > button,
+window.messagedialog .response-area > button {
+    border-radius: 0;
 }
-
-.mode-badge.cpu {
-    background-color: alpha(@window_fg_color, 0.08);
-    color: @text_secondary;
-}
-
-/* ── GTK4 doesn't support @keyframes — use transition properties instead ── */

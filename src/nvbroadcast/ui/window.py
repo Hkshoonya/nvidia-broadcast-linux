@@ -145,8 +145,6 @@ def _collapsible_card(
     header_btn = Gtk.Button()
     header_btn.add_css_class("card-header-btn")
     header_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-    header_box.set_margin_start(2)
-    header_box.set_margin_end(2)
     lbl = Gtk.Label(label=title, xalign=0, hexpand=True)
     lbl.add_css_class("card-title")
     header_box.append(lbl)
@@ -631,6 +629,19 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         status_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         status_box.add_css_class("status-bar")
 
+        # Studio tally: grey "Off air", red "On air" while broadcasting.
+        tally_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._tally_lamp = Gtk.Box(valign=Gtk.Align.CENTER)
+        self._tally_lamp.add_css_class("tally")
+        tally_box.append(self._tally_lamp)
+        self._tally_label = Gtk.Label(label="Off air")
+        self._tally_label.add_css_class("tally-label")
+        tally_box.append(self._tally_label)
+        status_box.append(tally_box)
+        # Every start/stop path sets the broadcast button label, so the tally
+        # follows the label instead of each of those paths.
+        self._stream_btn.connect("notify::label", self._sync_tally)
+
         self._status_bar = Gtk.Label(label="Ready")
         self._status_bar.set_xalign(0)
         self._status_bar.set_hexpand(True)
@@ -885,9 +896,9 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
             self._controls_scroll.get_vadjustment().set_value(0)
 
     def _build_camera_section(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
-        hdr = Gtk.Label(label="CAMERA")
+        hdr = Gtk.Label(label="Camera")
         hdr.add_css_class("section-header")
         hdr.set_xalign(0)
         box.append(hdr)
@@ -938,6 +949,7 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
             vcam_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             vcam_label = Gtk.Label(label="Output")
             vcam_label.set_xalign(0)
+            vcam_label.add_css_class("field-label")
             vcam_row.append(vcam_label)
             self._vcam_entry = Gtk.Entry()
             self._vcam_entry.set_hexpand(True)
@@ -1105,8 +1117,6 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
 
         # Advanced Edge Tuning (collapsible)
         adv_expander = Gtk.Expander(label="Advanced Edge Tuning")
-        adv_expander.set_margin_start(8)
-        adv_expander.set_margin_end(8)
         adv_expander.set_margin_top(4)
         adv_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
 
@@ -1138,7 +1148,6 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
 
         perf_lbl = Gtk.Label(label="Performance")
         perf_lbl.set_xalign(0)
-        perf_lbl.set_margin_start(16)
         perf_lbl.add_css_class("device-label")
         adv_box.append(perf_lbl)
 
@@ -1322,9 +1331,9 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         )
 
     def _build_audio_section(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
-        hdr = Gtk.Label(label="AUDIO")
+        hdr = Gtk.Label(label="Audio")
         hdr.add_css_class("section-header")
         hdr.set_xalign(0)
         box.append(hdr)
@@ -1351,8 +1360,6 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
             audio_note = Gtk.Label(label=note_text)
             audio_note.set_wrap(True)
             audio_note.set_xalign(0)
-            audio_note.set_margin_start(16)
-            audio_note.set_margin_end(16)
             audio_note.add_css_class("device-label")
             if not IS_MACOS:
                 self._flatpak_pulse_note = audio_note
@@ -1361,12 +1368,10 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
 
         # VU meter (progress bar showing mic level)
         vu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        vu_box.set_margin_start(16)
-        vu_box.set_margin_end(16)
         vu_lbl = Gtk.Label(label="Level")
         vu_lbl.set_xalign(0)
         vu_lbl.set_size_request(80, -1)
-        vu_lbl.add_css_class("device-label")
+        vu_lbl.add_css_class("field-label")
         vu_box.append(vu_lbl)
         self._vu_meter = Gtk.LevelBar()
         self._vu_meter.set_min_value(0.0)
@@ -1447,8 +1452,6 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         # Mic Test card
         test_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         test_row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        test_row.set_margin_start(16)
-        test_row.set_margin_end(16)
 
         self._test_duration_selector = DeviceSelector("Duration")
         self._test_duration_selector.set_devices([
@@ -3723,6 +3726,16 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         self._preview_paned.set_position(
             40 if hidden else self._preview_restore_position
         )
+
+    def _sync_tally(self, *_args):
+        on_air = self._stream_btn.get_label() == "Stop Broadcast"
+        self._tally_label.set_text("On air" if on_air else "Off air")
+        for widget in (self._tally_lamp, self._tally_label):
+            if on_air:
+                widget.add_css_class("on-air")
+            else:
+                widget.remove_css_class("on-air")
+        self._preview.set_on_air(on_air)
 
     def update_preview(self, texture):
         if not self._preview_frozen:
