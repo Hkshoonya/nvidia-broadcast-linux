@@ -653,6 +653,12 @@ pythonPackages.buildPythonApplication (finalAttrs: {
       --replace-fail '"PATH": "/usr/bin:/bin"' \
         '"PATH": "${builtins.dirOf stdenv.shell}:${lib.makeBinPath [ coreutils ]}:/usr/bin:/bin"'
 
+    # These installer tests invoke host paths unavailable in the Nix sandbox.
+    substituteInPlace tests/test_packaging_metadata.py tests/test_macos_offline_candidate.py \
+      --replace-fail '/bin/bash' '${stdenv.shell}'
+    substituteInPlace tests/test_native_rpm_recovery.py \
+      --replace-fail '"/usr/bin/python3"' '"${pythonPackages.python.interpreter}"'
+
     # Upstream's fixed system PATH is empty in the Nix build sandbox.
     substituteInPlace scripts/native_package_upgrade.sh.in \
       --replace-fail 'PATH=/usr/sbin:/usr/bin:/sbin:/bin' \
