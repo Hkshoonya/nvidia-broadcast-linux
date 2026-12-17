@@ -193,13 +193,15 @@ parts:
       case "${CRAFT_ARCH_BUILD_FOR:-$(uname -m)}" in
         amd64|x86_64)
           echo "Installing sole amd64 CUDA runtime owner into Snap..."
+          # This profile stages CUDA wheels with --no-deps. CuPy 14.3 adds
+          # required CUDA Python and nvmath packages absent from this profile.
           "$CRAFT_PART_INSTALL/bin/python3" -m pip install --no-cache-dir --upgrade \
             --timeout 120 \
             --retries 5 \
             --no-deps \
             --target "$SNAP_PYTHON_SITE" \
             onnxruntime-gpu==1.24.4 \
-            "cupy-cuda12x>=14.1.1,<15" \
+            "cupy-cuda12x==14.2.0" \
             "cuda-pathfinder>=1.3.4,<2" \
             nvidia-cublas-cu12 \
             nvidia-cuda-runtime-cu12 \

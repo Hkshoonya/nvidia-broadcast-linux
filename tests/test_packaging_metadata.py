@@ -1211,7 +1211,7 @@ yum() { repo_install "$@"; }
         self.assertNotIn("onnxruntime", base_dependencies)
         self.assertIn("cpu = [", pyproject)
         self.assertIn('"cupy-cuda12x>=14.1.1,<15"', pyproject)
-        self.assertIn('"cupy-cuda12x>=14.1.1,<15"', snapcraft)
+        self.assertIn('"cupy-cuda12x==14.2.0"', snapcraft)
         self.assertIn('export CUDA_PATH="$CUDA_RUNTIME"', snapcraft)
         self.assertIn('"onnxruntime-gpu==1.24.4"', pyproject)
         self.assertIn('"nvidia-nvimgcodec-cu12"', pyproject)
