@@ -105,6 +105,42 @@ class MacOSAudioRoutingTests(unittest.TestCase):
         source.set_property.assert_any_call("device", 42)
         self.assertNotIn(mock.call("device", 0), source.set_property.call_args_list)
 
+    def test_voice_fx_waits_for_mic_reselection_and_stops_when_disabled(self):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        app.config.audio.mic_device = "coreaudio:uid:unplugged"
+        app._audio_pipeline = None
+        alternate = "coreaudio:uid:USB"
+
+        with (
+            mock.patch("nvbroadcast.app.IS_MACOS", True),
+            mock.patch("nvbroadcast.app.IS_LINUX", False),
+            mock.patch("nvbroadcast.app.save_config"),
+            mock.patch.object(pipeline, "IS_MACOS", True),
+            mock.patch.object(pipeline, "IS_LINUX", False),
+            mock.patch.object(pipeline.Gst.Pipeline, "new", side_effect=lambda _name: mock.Mock()),
+            mock.patch.object(pipeline.Gst.ElementFactory, "make", side_effect=lambda *_args: mock.Mock()),
+            mock.patch.object(pipeline.AudioEffects, "initialize"),
+            mock.patch.object(pipeline.AudioPipeline, "_start_idle_monitor"),
+            mock.patch.object(devices, "_coreaudio_devices", return_value=[{
+                "name": "USB Mic", "device": alternate, "device_id": 42,
+            }]),
+        ):
+            app.set_voice_fx_enabled(True)
+            capture = app._audio_pipeline
+            self.assertTrue(capture.microphone_reselection_required)
+            self.assertFalse(capture._running)
+
+            app.set_microphone(alternate)
+            self.assertTrue(capture._running)
+            self.assertFalse(capture.microphone_reselection_required)
+            input_pipeline = capture._capture_pipeline
+            input_pipeline.set_state.assert_called_once_with(pipeline.Gst.State.PLAYING)
+
+            app.set_voice_fx_enabled(False)
+            self.assertFalse(capture._running)
+            input_pipeline.set_state.assert_called_with(pipeline.Gst.State.NULL)
+
     def test_missing_coreaudio_capture_plugin_reports_installation_error(self):
         capture = pipeline.AudioPipeline(use_helper_process=False)
         with mock.patch.object(pipeline, "IS_MACOS", True), \
