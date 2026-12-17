@@ -10,6 +10,7 @@ minimizes to background on close. Browser picks up virtual camera automatically.
 """
 
 import os
+import signal
 import subprocess
 import sys
 import threading
@@ -123,6 +124,27 @@ _MODE_QUALITY_PRESETS = {
 }
 
 
+_SHUTDOWN_SIGNALS = (signal.SIGTERM, signal.SIGINT)
+
+
+def _add_unix_signal_handler(signum: int, callback) -> int:
+    """Run callback(signum) on the GLib main loop when signum arrives.
+
+    GLibUnix exposes the full introspection signature. Older
+    distributions expose the equivalent legacy GLib binding.
+    """
+    try:
+        gi.require_version("GLibUnix", "2.0")
+        from gi.repository import GLibUnix
+    except (ImportError, ValueError):
+        pass
+    else:
+        add_signal = getattr(GLibUnix, "signal_add_full", None)
+        if callable(add_signal):
+            return add_signal(GLib.PRIORITY_HIGH, signum, callback, signum)
+    return GLib.unix_signal_add(GLib.PRIORITY_HIGH, signum, callback, signum)
+
+
 class NVBroadcastApp(Adw.Application):
     def __init__(self):
         super().__init__(
@@ -137,6 +159,7 @@ class NVBroadcastApp(Adw.Application):
         self._startup_tray_source_id = 0
         self._startup_tray_seen = False
         self._startup_tray_deadline = 0.0
+        self._shutdown_signal_sources: dict[int, int] = {}
         # Must precede the first cupy/ORT CUDA call (primary-context creation)
         # or GPU waits keep busy-spinning a core.
         if apply_cuda_blocking_sync():
@@ -240,6 +263,7 @@ class NVBroadcastApp(Adw.Application):
     def do_startup(self):
         startup_trace.mark("do_startup begin")
         Adw.Application.do_startup(self)
+        self._install_shutdown_signal_handlers()
         self._register_global_hotkeys()
         Gst.init([])
         startup_trace.mark("Gst.init done")
@@ -279,6 +303,36 @@ class NVBroadcastApp(Adw.Application):
                 print("[NV Broadcast] Camera power save: v4l2 events "
                       "unavailable, falling back to fuser", flush=True)
         startup_trace.mark("do_startup end (virtual camera ready)")
+
+    def _install_shutdown_signal_handlers(self) -> None:
+        """Quit cleanly on SIGTERM/SIGINT instead of dying mid-frame.
+
+        Dispatch shutdown signals through the main loop so GTK runs
+        do_shutdown() and finalizes settings, recordings, and pipelines.
+        """
+        for signum in _SHUTDOWN_SIGNALS:
+            try:
+                source = _add_unix_signal_handler(signum, self._quit_from_signal)
+                if source:
+                    self._shutdown_signal_sources[signum] = source
+            except Exception as exc:
+                print(
+                    f"[NV Broadcast] Could not handle signal {signum}: {exc}",
+                    flush=True,
+                )
+
+    def _quit_from_signal(self, signum: int) -> bool:
+        self._shutdown_signal_sources.pop(signum, None)
+        name = signal.Signals(signum).name
+        print(f"[NV Broadcast] {name} received; shutting down", flush=True)
+        self.quit()
+        # GLib removes the dispatching source. Shutdown removes the rest.
+        return GLib.SOURCE_REMOVE
+
+    def _remove_shutdown_signal_handlers(self) -> None:
+        for source in self._shutdown_signal_sources.values():
+            GLib.source_remove(source)
+        self._shutdown_signal_sources.clear()
 
     def _preferred_vcam_device(self) -> str | None:
         if not IS_LINUX:
@@ -3600,6 +3654,7 @@ class NVBroadcastApp(Adw.Application):
     # --- Lifecycle ---
 
     def do_shutdown(self):
+        self._remove_shutdown_signal_handlers()
         self._cancel_startup_tray_wait()
         self._stop_mode_availability()
         save_config(self.config)
