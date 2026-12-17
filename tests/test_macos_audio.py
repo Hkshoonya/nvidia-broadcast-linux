@@ -9,6 +9,7 @@ from unittest import mock
 
 from nvbroadcast.audio import devices, meeting_capture, mic_test, monitor, pipeline, source_probe
 from nvbroadcast.app import NVBroadcastApp
+from nvbroadcast.core.config import AppConfig
 from nvbroadcast.ui.window import NVBroadcastWindow
 from nvbroadcast.video.pipeline import VideoPipeline
 
@@ -51,6 +52,58 @@ class MacOSAudioRoutingTests(unittest.TestCase):
             capture._build_capture_pipeline()
         resolve.assert_called_once_with("coreaudio:uid:USB%20Mic")
         source.set_property.assert_any_call("device", 42)
+
+    def test_saved_effects_wait_for_a_missing_microphone_then_use_the_selected_input(self):
+        missing = "coreaudio:uid:unplugged"
+        alternate = "coreaudio:uid:USB"
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        app.config.audio.mic_device = missing
+        app.config.audio.noise_removal = True
+        app._audio_pipeline = None
+        source = mock.Mock()
+
+        def make(factory, name):
+            return source if name == "mic-source" else mock.Mock()
+
+        with mock.patch("nvbroadcast.app.IS_MACOS", True), \
+             mock.patch("nvbroadcast.app.IS_LINUX", False), \
+             mock.patch("nvbroadcast.app.save_config") as save, \
+             mock.patch.object(pipeline, "IS_MACOS", True), \
+             mock.patch.object(pipeline, "IS_LINUX", False), \
+             mock.patch.object(pipeline.Gst.Pipeline, "new"), \
+             mock.patch.object(pipeline.Gst.ElementFactory, "make", side_effect=make), \
+             mock.patch.object(pipeline.AudioEffects, "initialize"), \
+             mock.patch.object(pipeline.AudioPipeline, "_start_idle_monitor"), \
+             mock.patch.object(devices, "_coreaudio_devices", return_value=[{
+                 "name": "USB Mic", "device": alternate, "device_id": 42,
+             }]):
+            app._refresh_audio_pipeline()
+
+            capture = app._audio_pipeline
+            self.assertFalse(capture._running)
+            self.assertTrue(capture.microphone_reselection_required)
+            self.assertIsNone(capture._capture_pipeline)
+            source.set_property.assert_not_called()
+            self.assertEqual(app.config.audio.mic_device, missing)
+            save.assert_not_called()
+
+            app.config.audio.noise_removal = False
+            app._refresh_audio_pipeline()
+            app.config.audio.noise_removal = True
+            app._refresh_audio_pipeline()
+            self.assertFalse(capture._running)
+            self.assertTrue(capture.microphone_reselection_required)
+            source.set_property.assert_not_called()
+
+            app.set_microphone(alternate)
+
+        self.assertTrue(capture._running)
+        self.assertFalse(capture.microphone_reselection_required)
+        self.assertEqual(app.config.audio.mic_device, alternate)
+        save.assert_called_once_with(app.config)
+        source.set_property.assert_any_call("device", 42)
+        self.assertNotIn(mock.call("device", 0), source.set_property.call_args_list)
 
     def test_missing_coreaudio_capture_plugin_reports_installation_error(self):
         capture = pipeline.AudioPipeline(use_helper_process=False)
