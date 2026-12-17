@@ -72,6 +72,7 @@ class FaceBeautifier:
         self._vignette_rgb_cache = None
         self._vignette_rgb_intensity = None
         self._frame_counter = 0
+        self.last_output_applied = False
 
     @property
     def enabled(self) -> bool:
@@ -193,6 +194,7 @@ class FaceBeautifier:
         cache_prepared: bool = False,
     ) -> np.ndarray:
         """Apply beautification effects to a BGRA frame ndarray."""
+        self.last_output_applied = False
         if not self._enabled or not self._initialized:
             return frame
 
@@ -378,6 +380,7 @@ class FaceBeautifier:
             roi_gpu = roi_gpu * (1 - mask_gpu) + cp.clip(roi_sharp, 0, 255) * mask_gpu
 
         frame[y1:y2, x1:x2, :3] = cp.asnumpy(cp.clip(roi_gpu, 0, 255).astype(cp.uint8))
+        self.last_output_applied |= (apply_enhance and self._enhance > 0) or self._sharpen > 0
         if apply_edge_darken and self._edge_darken > 0:
             frame = self._apply_edge_darken(frame, width, height)
         return frame
@@ -553,6 +556,7 @@ class FaceBeautifier:
             smoothed.astype(np.float32) * mask_f, 0, 255
         ).astype(np.uint8)
 
+        self.last_output_applied = True
         return frame
 
     def _apply_denoise(self, frame: np.ndarray) -> np.ndarray:
@@ -609,6 +613,7 @@ class FaceBeautifier:
         # Store the raw frame, never the already-denoised output, so motion
         # does not compound blur across frames.
         self._prev_frame = raw_bgr
+        self.last_output_applied = True
         return frame
 
     def _apply_edge_darken(self, frame: np.ndarray,
@@ -637,6 +642,7 @@ class FaceBeautifier:
         frame[:, :, :3] = cv2.multiply(
             frame[:, :, :3], self._vignette_rgb_cache, scale=1.0, dtype=cv2.CV_8U
         )
+        self.last_output_applied = True
         return frame
 
     def _apply_enhance(self, frame: np.ndarray) -> np.ndarray:
@@ -676,6 +682,7 @@ class FaceBeautifier:
             roi * (1 - mask_f) + enhanced * mask_f, 0, 255
         ).astype(np.uint8)
 
+        self.last_output_applied = True
         return frame
 
     def _apply_sharpen(self, frame: np.ndarray) -> np.ndarray:
@@ -704,6 +711,7 @@ class FaceBeautifier:
             sharpened.astype(np.float32) * mask_f, 0, 255
         ).astype(np.uint8)
 
+        self.last_output_applied = True
         return frame
 
     def cleanup(self):
