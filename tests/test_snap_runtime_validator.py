@@ -376,11 +376,17 @@ class SnapRuntimeValidatorTests(unittest.TestCase):
     def test_cuda_profile_rejects_incompatible_cupy(self):
         self._add_valid_runtime("cuda")
         metadata = self.site_packages / "cupy_cuda12x-14.2.0.dist-info/METADATA"
-        metadata.write_text(metadata.read_text().replace("Version: 14.2.0", "Version: 15.0"))
-        _, problems = dependency_problems(
-            self.snap_root, "amd64", ("CPUExecutionProvider", "CUDAExecutionProvider")
-        )
-        self.assertTrue(any("cupy-cuda12x versions 15.0 do not satisfy" in p for p in problems))
+        original = metadata.read_text()
+        for version in ("14.3.0", "15.0"):
+            with self.subTest(version=version):
+                metadata.write_text(original.replace("Version: 14.2.0", f"Version: {version}"))
+                _, problems = dependency_problems(
+                    self.snap_root, "amd64", ("CPUExecutionProvider", "CUDAExecutionProvider")
+                )
+                self.assertTrue(any(
+                    f"cupy-cuda12x versions {version} do not satisfy" in problem
+                    for problem in problems
+                ))
 
     def test_snap_selects_meeting_support_but_not_full_cuda_or_openai_extra(self):
         self._add_valid_runtime("cuda")

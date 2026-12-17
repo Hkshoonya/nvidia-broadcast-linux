@@ -41,7 +41,7 @@ REQUIRED_RUNTIME = {
 # not the Snap contract. Require the actual selected roots even when nothing
 # in the installed base metadata depends on them.
 REQUIRED_CUDA_RUNTIME = {
-    "cupy-cuda12x": SpecifierSet(">=14.1.1,<15"),
+    "cupy-cuda12x": SpecifierSet("==14.2.0"),
     "cuda-pathfinder": SpecifierSet(">=1.3.4,<2"),
     **{
         name: SpecifierSet()

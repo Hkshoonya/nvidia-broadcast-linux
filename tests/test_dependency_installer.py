@@ -719,7 +719,9 @@ class DependencyInstallerTests(unittest.TestCase):
             ],
         )
         self.assertIn("httpx", install_steps[1])
-        self.assertIn("av", install_steps[1])
+        self.assertIn("av>=16,<17", install_steps[1])
+        self.assertIn("tokenizers>=0.13,<1", install_steps[1])
+        self.assertIn("huggingface-hub>=0.21", install_steps[1])
         self.assertIn("tqdm", install_steps[1])
         self.assertIn(
             dependency_installer.FASTER_WHISPER_REQUIREMENT,
@@ -751,9 +753,10 @@ class DependencyInstallerTests(unittest.TestCase):
         self.assertNotIn("faster-whisper", first_cmd)
         self.assertNotIn("ctranslate2", first_cmd)
         self.assertNotIn("--no-deps", second_cmd)
-        self.assertIn("ctranslate2", second_cmd)
+        self.assertIn("ctranslate2>=4.0,<5", second_cmd)
+        self.assertIn("tokenizers>=0.13,<1", second_cmd)
         self.assertIn("httpx", second_cmd)
-        self.assertIn("av", second_cmd)
+        self.assertIn("av>=16,<17", second_cmd)
 
 
 if __name__ == "__main__":

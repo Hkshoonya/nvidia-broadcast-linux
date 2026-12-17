@@ -1,3 +1,14 @@
+nvbroadcast (1.5.6-1) unstable; urgency=medium
+
+  * Reduce Linux virtual microphone backlog, show readable input names, and
+    recover the selected input after an audio-server restart.
+  * Preserve usable cameras from partial listings and retain frozen preview
+    video in active recordings.
+  * Restore the previous runtime when upgrade provisioning fails and verify
+    managed CUDA library ownership before activating a new runtime.
+
+ -- DocZeus <harshit@kshoonya.com>  Sat, 12 Dec 2026 00:00:00 +0000
+
 nvbroadcast (1.5.5-1) unstable; urgency=medium
 
   * Keep mode selection, first-run setup and retries responsive during provider

@@ -101,10 +101,26 @@ class MicrophoneSelectionTests(unittest.TestCase):
         window._mic_selector.set_selected_index.assert_called_once_with(0)
         window._app.set_microphone.assert_called_once_with("")
 
+    @mock.patch("nvbroadcast.ui.window.IS_MACOS", True)
     @mock.patch("nvbroadcast.ui.window.IS_LINUX", False)
-    def test_missing_coreaudio_microphone_retains_existing_fallback(self):
+    def test_missing_coreaudio_uid_stays_selected(self):
         mics = [{"name": "Built-in Microphone", "device": "coreaudio:uid:builtin"}]
-        window = self._window(mics, saved="coreaudio:uid:unplugged")
+        saved = "coreaudio:uid:unplugged"
+        window = self._window(mics, saved=saved)
+
+        window._populate_mics()
+
+        window._mic_selector.set_devices.assert_called_once_with([
+            *mics, {"name": "Saved microphone unavailable", "device": saved},
+        ])
+        window._mic_selector.set_selected_index.assert_called_once_with(1)
+        window._app.set_microphone.assert_not_called()
+
+    @mock.patch("nvbroadcast.ui.window.IS_MACOS", True)
+    @mock.patch("nvbroadcast.ui.window.IS_LINUX", False)
+    def test_missing_legacy_coreaudio_id_retains_existing_fallback(self):
+        mics = [{"name": "Built-in Microphone", "device": "coreaudio:uid:builtin"}]
+        window = self._window(mics, saved="coreaudio:id:42")
 
         window._populate_mics()
 

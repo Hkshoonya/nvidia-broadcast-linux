@@ -27,24 +27,34 @@ class PackagingMetadataTests(unittest.TestCase):
         return "\n".join(line[2:] if line.startswith("  ") else line for line in lines)
 
     def test_release_version_metadata_is_current(self):
-        current = "1.5.5"
+        current = "1.5.6"
         pyproject = (REPO_ROOT / "pyproject.toml").read_text()
         package_init = (REPO_ROOT / "src" / "nvbroadcast" / "__init__.py").read_text()
         readme = (REPO_ROOT / "README.md").read_text()
         changelog = (REPO_ROOT / "CHANGELOG.md").read_text()
-        metainfo = (REPO_ROOT / "data" / "com.doczeus.NVBroadcast.metainfo.xml").read_text()
+        metainfo_paths = (
+            "data/com.doczeus.NVBroadcast.metainfo.xml",
+            "packaging/flatpak/com.nvbroadcast.NVBroadcast.metainfo.xml",
+        )
         snapcraft = (REPO_ROOT / "snap" / "snapcraft.yaml").read_text()
+        deb_changelog = (REPO_ROOT / "packaging" / "debian" / "changelog").read_text()
         rpm_spec = (REPO_ROOT / "packaging" / "rpm" / "nvbroadcast.spec").read_text()
         docs_index = (REPO_ROOT / "docs" / "index.html").read_text()
-        snap_workflow = (REPO_ROOT / ".github" / "workflows" / "snap.yml").read_text()
         release_notes = (REPO_ROOT / "docs" / f"RELEASE_NOTES_{current}.md").read_text()
 
         self.assertIn(f'version = "{current}"', pyproject)
         self.assertIn(f'__version__ = "{current}"', package_init)
         self.assertIn(f"version: '{current}'", snapcraft)
+        self.assertIn(f"What's new in v{current}", snapcraft)
         self.assertIn("title: NV Broadcast", snapcraft)
+        self.assertTrue(deb_changelog.startswith(f"nvbroadcast ({current}-1) "))
         self.assertIn(f"Version:        {current}", rpm_spec)
-        self.assertIn(f'<release version="{current}" date="2026-11-03">', metainfo)
+        for path in metainfo_paths:
+            with self.subTest(path=path):
+                release = ET.parse(REPO_ROOT / path).find("./releases/release")
+                self.assertIsNotNone(release)
+                self.assertEqual(release.get("version"), current)
+                self.assertEqual(release.get("date"), "2026-12-12")
         self.assertIn(f"## v{current}", changelog)
         self.assertIn("See [CHANGELOG.md](./CHANGELOG.md)", readme)
         # Website native downloads are updated after release publication;
@@ -56,7 +66,6 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertIn("docs/MACOS_SIGNING.md#test-the-signed-installer-on-your-mac", docs_index)
         self.assertIn("/opt/nvbroadcast/scripts/setup_macos_runtime.sh", docs_index)
         self.assertIn("/usr/local/bin/nvbroadcast", docs_index)
-        self.assertIn(f"such as v{current}", snap_workflow)
         self.assertIn(f"# NV Broadcast v{current}", release_notes)
 
     def test_debian_paths_install_cpu_recording_encoder(self):
@@ -1202,7 +1211,7 @@ yum() { repo_install "$@"; }
         self.assertNotIn("onnxruntime", base_dependencies)
         self.assertIn("cpu = [", pyproject)
         self.assertIn('"cupy-cuda12x>=14.1.1,<15"', pyproject)
-        self.assertIn('"cupy-cuda12x>=14.1.1,<15"', snapcraft)
+        self.assertIn('"cupy-cuda12x==14.2.0"', snapcraft)
         self.assertIn('export CUDA_PATH="$CUDA_RUNTIME"', snapcraft)
         self.assertIn('"onnxruntime-gpu==1.24.4"', pyproject)
         self.assertIn('"nvidia-nvimgcodec-cu12"', pyproject)
@@ -1710,6 +1719,9 @@ yum() { repo_install "$@"; }
         )[0]
         self.assertNotIn("onnxruntime", python_packages)
         self.assertNotIn("faster-whisper", python_packages)
+        self.assertIn("- ctranslate2>=4.0,<5\n", python_packages)
+        self.assertIn("- huggingface-hub>=0.21\n", python_packages)
+        self.assertIn("- tokenizers>=0.13,<1\n", python_packages)
         self.assertIn("Installing sole amd64 CUDA runtime owner", snapcraft)
         self.assertIn("Installing sole arm64 CPU runtime owner", snapcraft)
         self.assertIn("arm64 Snap build stays portable and CPU-safe", snapcraft)
@@ -1993,7 +2005,9 @@ esac
         metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
         installer = (REPO_ROOT / "scripts" / "install_runtime_variant.py").read_text()
         support = metadata["project"]["optional-dependencies"]["meeting-support"]
-        self.assertIn("ctranslate2", support)
+        self.assertIn("ctranslate2>=4.0,<5", support)
+        self.assertIn("huggingface-hub>=0.21", support)
+        self.assertIn("tokenizers>=0.13,<1", support)
         self.assertIn("httpx", support)
         self.assertNotIn("faster-whisper", support)
         self.assertFalse(any(item.startswith("openai-whisper") for item in support))

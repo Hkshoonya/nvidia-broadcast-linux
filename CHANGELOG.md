@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+Changes accepted after the v1.5.6 release freeze will be recorded here.
+
+## v1.5.6 - Audio, Camera, and Runtime Recovery
+
+**Release preparation.** The candidate scope and verification are tracked in
+the [v1.5.6 release notes](docs/RELEASE_NOTES_1.5.6.md).
+[v1.5.5](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.5)
+is the current public release.
+
 - **Improve Linux virtual microphone playback.** Shorten the playback queue,
   retire stalled writers during shutdown, and show readable PulseAudio device
   names. After a recoverable audio-server restart, recreate the virtual
@@ -44,6 +53,31 @@
   3.15 but the supported interpreters lack desktop bindings.
   ([#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
   [#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225))
+- **Quit promptly during meeting model setup.** Closing Broadcast cancels a
+  meeting model that is still loading, including when network requests are
+  retrying. ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
+- **Keep an unplugged microphone selected at startup.** Broadcast marks saved
+  Linux and macOS inputs with persistent device identifiers as unavailable.
+  Select a connected microphone to change the input for Rec and Meeting.
+  ([#262](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/262),
+  [#263](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/263))
+- **Keep Meeting transcription audio flowing.** Meeting checks the selected
+  microphone and keeps an idle speaker monitor from stalling its recording
+  clock. ([#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253))
+- **Keep Meeting transcription setup compatible.** Native installation, Snap
+  builds, and in-app setup use dependencies compatible with Faster Whisper
+  1.2.1, including Tokenizers below 1.0.
+- **Preserve settings after interrupted saves.** Broadcast keeps the previous
+  settings available while writing a replacement and recovers from the backup
+  when the main file is missing or unreadable.
+  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256))
+- **Fix virtual camera setup on minimal Linux systems.** The DEB and the
+  source setup create the directories needed to save module configuration.
+  ([#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),
+  [#250](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/250))
+- **Choose a custom background on older GTK desktops.** Replace mode opens a
+  native file chooser when you select Browse on GTK versions before 4.10.
+  ([#251](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/251))
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 

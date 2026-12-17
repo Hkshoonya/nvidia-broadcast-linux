@@ -16,6 +16,7 @@ import importlib
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -44,6 +45,7 @@ from nvbroadcast.core.platform import (
 from nvbroadcast.runtime.probe import clear_runtime_probe_cache
 from nvbroadcast.runtime.variants import (
     FASTER_WHISPER_REQUIREMENT,
+    FASTER_WHISPER_SUPPORT_REQUIREMENTS,
     RuntimeVariant,
     detect_runtime_variant,
 )
@@ -340,16 +342,7 @@ PACKAGE_SPECS = {
         # resolved instead of being skipped by a broad --no-deps install.
         "install_steps": [
             ["install", "--no-deps", FASTER_WHISPER_REQUIREMENT],
-            [
-                "install",
-                "ctranslate2",
-                "huggingface-hub",
-                "httpx",
-                "tokenizers",
-                "soundfile",
-                "av",
-                "tqdm",
-            ],
+            ["install", *FASTER_WHISPER_SUPPORT_REQUIREMENTS],
         ],
         "supported": lambda: True,
         "check": _has_whisper,
@@ -357,7 +350,7 @@ PACKAGE_SPECS = {
         "help": (
             "Retry later with: .venv/bin/pip install --no-deps "
             f"{FASTER_WHISPER_REQUIREMENT} && "
-            ".venv/bin/pip install ctranslate2 huggingface-hub httpx tokenizers soundfile av tqdm"
+            + shlex.join((".venv/bin/pip", "install", *FASTER_WHISPER_SUPPORT_REQUIREMENTS))
         ),
     },
 }

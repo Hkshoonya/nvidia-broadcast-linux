@@ -1,5 +1,5 @@
 Name:           nvbroadcast
-Version:        1.5.5
+Version:        1.5.6
 Release:        1%{?dist}
 Summary:        NV Broadcast - Unofficial NVIDIA Broadcast for Linux
 License:        GPL-3.0-or-later
@@ -175,6 +175,12 @@ fi
 %doc README.md CONTRIBUTORS.md
 
 %changelog
+* Sat Dec 12 2026 doczeus <harshit@kshoonya.com> - 1.5.6-1
+- Reduce virtual microphone backlog and recover the selected audio input.
+- Keep usable camera entries and retain frozen preview video in recordings.
+- Restore the previous runtime after failed upgrade provisioning.
+- Validate CUDA wheel ownership before activating a managed runtime.
+
 * Tue Nov 03 2026 doczeus <harshit@kshoonya.com> - 1.5.5-1
 - Keep provider checks off the desktop thread and cancel owned probes on quit.
 - Contain optional face-model initialization failures and expose tracking status.

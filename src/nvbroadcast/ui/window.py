@@ -2500,7 +2500,9 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
             )
             if selected_index is None:
                 selected_index = 0
-                if IS_LINUX and saved and not saved.isdigit():
+                if (IS_LINUX and saved and not saved.isdigit()) or (
+                    IS_MACOS and saved.startswith("coreaudio:uid:")
+                ):
                     # Keep this explicit route when discovery cannot see it.
                     # Reopening with a device unplugged must not switch inputs.
                     mics = [mic for mic in mics if mic["device"]]
