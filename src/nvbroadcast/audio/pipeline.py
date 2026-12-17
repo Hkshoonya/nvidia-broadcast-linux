@@ -6,12 +6,16 @@
 """Audio pipeline: mic capture -> denoise -> browser-safe virtual mic output."""
 
 import base64
+from contextlib import suppress
 from dataclasses import dataclass
 import json
+import math
 import os
 from pathlib import Path
 import queue
 import signal
+import socket
+from struct import Struct
 import subprocess
 import sys
 import threading
@@ -37,6 +41,7 @@ from nvbroadcast.audio.virtual_mic import (
 from nvbroadcast.core.platform import IS_LINUX, IS_MACOS
 
 _MAX_CAPTURE_BLOCK_MS = 40
+_INTENSITY_PACKET = Struct("!d")
 
 
 @dataclass(frozen=True)
@@ -67,6 +72,7 @@ class AudioPipeline:
         self._output_pipeline: Gst.Pipeline | None = None
         self._output_process: subprocess.Popen[bytes] | None = None
         self._helper_process: subprocess.Popen[bytes] | None = None
+        self._helper_intensity: socket.socket | None = None
         self._appsrc = None
         self._effects = AudioEffects()
         self._sample_rate = 48000
@@ -779,6 +785,15 @@ class AudioPipeline:
             "--parent-pid",
             str(os.getpid()),
         ]
+        control = peer = None
+        if self.uses_pulse_transport:
+            # Keep the channel private to the parent and its child.
+            with suppress(OSError):
+                control, peer = socket.socketpair(type=socket.SOCK_DGRAM)
+        pass_fds = ()
+        if peer is not None:
+            pass_fds = (peer.fileno(),)
+            cmd.extend(["--intensity-fd", str(pass_fds[0])])
 
         try:
             self._helper_process = subprocess.Popen(
@@ -787,11 +802,16 @@ class AudioPipeline:
                 stdout=stdio,
                 stderr=stdio,
                 bufsize=0,
+                pass_fds=pass_fds,
             )
         except Exception:
             self._helper_process = None
+            if control is not None:
+                control.close()
             return False
         finally:
+            if peer is not None:
+                peer.close()
             # Popen duplicated the fd; close ours so restarts don't leak.
             if hasattr(stdio, "close"):
                 stdio.close()
@@ -799,10 +819,16 @@ class AudioPipeline:
         time.sleep(0.2)
         if self._helper_process.poll() is not None:
             self._helper_process = None
+            if control is not None:
+                control.close()
             return False
+        self._helper_intensity = control
         return True
 
     def _stop_helper_process(self):
+        if self._helper_intensity is not None:
+            self._helper_intensity.close()
+            self._helper_intensity = None
         if self._helper_process is None:
             return
         try:
@@ -987,6 +1013,35 @@ class AudioPipeline:
             self._pipeline.set_state(Gst.State.PLAYING)
             self._running = True
             self._start_idle_monitor()
+
+    def apply_live_noise_intensity(self):
+        """Set the denoiser mix without recreating a healthy Pulse helper."""
+        if not self._running or not self.uses_helper_process:
+            return
+        intensity = self._effects.intensity
+        if not math.isfinite(intensity):
+            return
+        helper = self._helper_process
+        control = self._helper_intensity
+        if control is not None and helper is not None and helper.poll() is None:
+            with suppress(OSError):
+                update = _INTENSITY_PACKET.pack(intensity)
+                if control.send(update, socket.MSG_DONTWAIT) == len(update):
+                    return
+        self.restart_helper()
+
+    def restart_helper(self):
+        """Apply live settings while keeping the virtual microphone connected."""
+        if not self._running or not self.uses_helper_process:
+            return
+        self._stop_helper_process()
+        if self._virtual_mic_backend == "pw-loopback":
+            # The Pulse helper can recover its own nodes. The parent still
+            # owns pw-loopback and can reuse or recreate it through start().
+            self._running = False
+            self.start()
+        elif not self._start_helper_process():
+            self.stop()
 
     def stop(self):
         self.microphone_reselection_required = False

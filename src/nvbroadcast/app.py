@@ -110,6 +110,8 @@ _MODE_LABELS = {
     "cpu_low": "CPU - Low End",
 }
 
+_NOISE_INTENSITY_RESTART_DELAY_MS = 400
+
 _MODE_QUALITY_PRESETS = {
     "doczeus": "ultra",
     "cuda_max": "quality",
@@ -164,6 +166,7 @@ class NVBroadcastApp(Adw.Application):
         self._setup_wizard_open = False
         self._video_pipeline = None
         self._audio_pipeline = None
+        self._noise_intensity_restart_source_id = 0
         self._gpu_frame_path = None
         self._gpu_frame_path_failed = False
         self._speaker_monitor = None
@@ -3441,9 +3444,11 @@ class NVBroadcastApp(Adw.Application):
         if self._audio_pipeline_should_run():
             pipeline.start()
         else:
+            self._cancel_noise_intensity_restart()
             pipeline.stop()
 
     def _rebuild_audio_pipeline(self, restart: bool | None = None):
+        self._cancel_noise_intensity_restart()
         if self._audio_pipeline is None:
             return
 
@@ -3458,11 +3463,21 @@ class NVBroadcastApp(Adw.Application):
             self._audio_pipeline.start()
 
     def _restart_audio_pipeline_for_live_settings(self):
-        if self._audio_pipeline is None or not self._audio_pipeline._running:
-            return
-        if not self._audio_pipeline.uses_helper_process:
-            return
-        self._rebuild_audio_pipeline(restart=True)
+        self._cancel_noise_intensity_restart()
+        if self._audio_pipeline is not None:
+            self._audio_pipeline.restart_helper()
+
+    def _cancel_noise_intensity_restart(self):
+        source_id = getattr(self, "_noise_intensity_restart_source_id", 0)
+        if source_id:
+            self._noise_intensity_restart_source_id = 0
+            GLib.source_remove(source_id)
+
+    def _apply_noise_intensity_to_helper(self):
+        self._noise_intensity_restart_source_id = 0
+        if self._audio_pipeline is not None:
+            self._audio_pipeline.apply_live_noise_intensity()
+        return GLib.SOURCE_REMOVE
 
     def _apply_voice_fx_settings_from_config(self, pipeline=None):
         from nvbroadcast.audio.voice_fx import VoiceFXSettings, normalize_voice_fx_preset_name
@@ -3502,9 +3517,14 @@ class NVBroadcastApp(Adw.Application):
 
     def set_noise_intensity(self, value: float):
         self.config.audio.noise_intensity = value
-        if self._audio_pipeline:
-            self._audio_pipeline.effects.intensity = value
-        self._restart_audio_pipeline_for_live_settings()
+        pipeline = self._audio_pipeline
+        if pipeline is not None:
+            pipeline.effects.intensity = value
+            if pipeline._running and pipeline.uses_helper_process:
+                self._cancel_noise_intensity_restart()
+                self._noise_intensity_restart_source_id = GLib.timeout_add(
+                    _NOISE_INTENSITY_RESTART_DELAY_MS, self._apply_noise_intensity_to_helper,
+                )
         save_config(self.config)
 
     def set_voice_fx_enabled(self, enabled: bool):
@@ -3601,6 +3621,7 @@ class NVBroadcastApp(Adw.Application):
 
     def do_shutdown(self):
         self._cancel_startup_tray_wait()
+        self._cancel_noise_intensity_restart()
         self._stop_mode_availability()
         save_config(self.config)
         if self._window is not None and hasattr(self._window, "stop_camera_refresh"):
