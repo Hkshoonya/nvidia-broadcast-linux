@@ -2,6 +2,7 @@
 """Measure how Apple package metadata responds to SOURCE_DATE_EPOCH."""
 
 from copy import deepcopy
+from difflib import unified_diff
 import gzip
 import hashlib
 import io
@@ -130,9 +131,10 @@ def xar(pkg):
 
     walk(toc.findall("file"))
     assert set(content) == set(MEMBERS), set(content)
+    stable_toc = toc_without_build_metadata(toc)
     return content, {"sha256": sha(pkg), "xar_toc_sha256": sha(raw_xml),
-                     "xar_stable_toc_sha256": sha(toc_without_build_metadata(toc)),
-                     "xar_creation_time": toc.findtext("creation-time"), "members": entries}
+                     "xar_stable_toc_sha256": sha(stable_toc),
+                     "xar_creation_time": toc.findtext("creation-time"), "members": entries}, stable_toc
 
 
 def cpio(member):
@@ -209,7 +211,7 @@ def main():
     if Path(sys.argv[0]).name == "pkgbuild":
         pkgbuild_wrapper(sys.argv[1:])
         raise AssertionError("pkgbuild exec returned")
-    assert output("git", "rev-parse", "HEAD^") == SOURCE
+    assert output("git", "merge-base", "HEAD", SOURCE) == SOURCE
     assert output("/usr/bin/uname", "-m") == "arm64"
     epoch = int(output("git", "show", "-s", "--format=%ct", SOURCE))
     temp = Path(os.environ["RUNNER_TEMP"])
@@ -220,6 +222,7 @@ def main():
         "prior_no_environment_probe_run": 49936717125,
         "builds": {},
     }
+    stable_toc_lines = {}
     with tempfile.TemporaryDirectory(prefix="nvb-pkg-repro-", dir=temp) as tmp:
         work = Path(tmp)
         wrapper = work / "bin/pkgbuild"
@@ -228,7 +231,10 @@ def main():
         wrapper.chmod(0o755)
         for label in ("control", "first", "second"):
             data, staged = build(work / label, wrapper, epoch, export_epoch=label != "control")
-            content, manifest = xar(data)
+            content, manifest, stable_toc = xar(data)
+            pretty_toc = ET.fromstring(stable_toc)
+            ET.indent(pretty_toc)
+            stable_toc_lines[label] = ET.tostring(pretty_toc, encoding="unicode").splitlines()
             manifest["staged"] = staged
             manifest["bom"] = bom(content[COMPONENT + "Bom"])
             manifest["cpio"] = {name: cpio(content[COMPONENT + name]) for name in ("Payload", "Scripts")}
@@ -242,6 +248,10 @@ def main():
         "xar_toc_equal": first["xar_toc_sha256"] == second["xar_toc_sha256"],
         "xar_stable_toc_equal": first["xar_stable_toc_sha256"] == second["xar_stable_toc_sha256"],
         "xar_stable_toc_matches_control": first["xar_stable_toc_sha256"] == control["xar_stable_toc_sha256"],
+        "xar_stable_toc_diff": list(unified_diff(
+            stable_toc_lines["first"], stable_toc_lines["second"], "first", "second", n=1,
+            lineterm="",
+        )),
         "xar_creation_time_matches_epoch": {
             label: build["xar_creation_time"].removesuffix("Z") == epoch_time
             for label, build in report["builds"].items()
