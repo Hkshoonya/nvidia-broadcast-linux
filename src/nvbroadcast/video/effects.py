@@ -63,6 +63,14 @@ from nvbroadcast.core.model_download import download_verified_model
 _MODELS_DIR = Path(__file__).parent.parent.parent.parent / "models"
 _RVM_MOBILE_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 _RVM_RESNET_SHA256 = "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c"
+# Official half-precision exports from the same RVM v1.0.0 release.
+_RVM_MOBILE_FP16_SHA256 = "6a0d5ce6cc17702613be548559879b4521ed424cfe14ddc48d1acaa44d616f64"
+_RVM_RESNET_FP16_SHA256 = "a9266f5046411d604bbff38e18c54bf8c70d85d93bbc400564697590f5712738"
+_RVM_RELEASE = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/"
+_RVM_FP16_MODELS = {
+    "rvm_mobilenetv3_fp32.onnx": ("rvm_mobilenetv3_fp16.onnx", _RVM_MOBILE_FP16_SHA256),
+    "rvm_resnet50_fp32.onnx": ("rvm_resnet50_fp16.onnx", _RVM_RESNET_FP16_SHA256),
+}
 _LEARNED_REFINER_MODELS = {
     "replace": _MODELS_DIR / "edge_refiner_replace.onnx",
     "remove": _MODELS_DIR / "edge_refiner_remove.onnx",
@@ -174,6 +182,8 @@ def _create_session(model_path: str, gpu_index: int,
     else:
         from nvbroadcast.core.platform import get_onnx_providers
         providers = get_onnx_providers(gpu_index, use_tensorrt, trt_cache_path=trt_cache_path)
+        if Path(model_path).name in _RVM_FP16_NAMES:
+            providers = _fp16_cuda_providers(providers)
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
@@ -614,6 +624,52 @@ def _download_model(filename: str, url: str, sha256: str) -> Path:
     )
 
 
+_RVM_FP16_NAMES = frozenset(name for name, _ in _RVM_FP16_MODELS.values())
+
+
+def _fp16_cuda_providers(providers: list) -> list:
+    """Power-of-two arena growth for the FP16 RVM export.
+
+    With kSameAsRequested the FP16 ResNet50 graph at downsample 0.5
+    fragments the 2 GB arena a little more every frame and fails after
+    about 40 frames; power-of-two growth stays flat (about 500 MiB, less
+    than the FP32 model's 780 MiB).
+    """
+    patched = []
+    for provider in providers:
+        if isinstance(provider, tuple) and provider[0] == "CUDAExecutionProvider":
+            options = dict(provider[1])
+            options["arena_extend_strategy"] = "kNextPowerOfTwo"
+            provider = (provider[0], options)
+        patched.append(provider)
+    return patched
+
+
+def _gpu_has_fast_fp16(gpu_index: int) -> bool:
+    """Tensor-core GPUs (compute capability 7.0+) run RVM in FP16 faster.
+
+    Pascal and older execute FP16 at a fraction of FP32 speed, so they keep
+    the FP32 model.
+    """
+    try:
+        import cupy as cp
+        major = int(str(cp.cuda.Device(gpu_index).compute_capability)[:-1] or 0)
+        return major >= 7
+    except Exception:
+        return False
+
+
+def _session_io_dtype(session) -> type:
+    """Element type the session expects for src and recurrent states."""
+    try:
+        for value in session.get_inputs():
+            if value.name == "src":
+                return np.float16 if "float16" in value.type else np.float32
+    except Exception:
+        pass
+    return np.float32
+
+
 def _get_device_name(session: ort.InferenceSession, gpu_index: int) -> str:
     """Get a human-readable device name from session."""
     active = session.get_providers()[0]
@@ -652,6 +708,10 @@ class _RVMBackend:
         self._state_input_shape = None
         self._active_trt = False
         self._base_model_path = None
+        # CUDA sessions may use the FP16 export; CPU and TensorRT sessions
+        # always build from the FP32 base model.
+        self._cuda_model_path = None
+        self._io_dtype_cache = (None, np.float32)
         self._trt_model_path = None
         self._trt_cache_path = None
         self._trt_requested = False
@@ -690,6 +750,7 @@ class _RVMBackend:
         )
         self._base_model_path = base_model_path
         self._trt_requested = bool(use_tensorrt) and not self._cpu_only
+        self._cuda_model_path = self._select_cuda_model(base_model_path)
         self._trt_disabled = False
         self._trt_session_shape = None
         self._trt_model_path = base_model_path
@@ -706,11 +767,18 @@ class _RVMBackend:
             self._trt_cache_path = str(get_trt_cache_dir(self._gpu_index))
         try:
             self.session = _create_session(
-                base_model_path,
+                base_model_path if self._cpu_only else self._cuda_model_path,
                 self._gpu_index,
                 use_tensorrt=False,
                 cpu_only=self._cpu_only,
             )
+            if (self._cuda_model_path != base_model_path
+                    and self.session.get_providers()[:1] != ["CUDAExecutionProvider"]):
+                # FP16 only pays off on CUDA; anything else gets FP32.
+                _release_session(self.session)
+                self._cuda_model_path = base_model_path
+                self.session = _create_session(
+                    base_model_path, self._gpu_index, use_tensorrt=False)
         except Exception as exc:
             if self._cpu_only or not self._is_cuda_runtime_error(exc):
                 raise
@@ -738,6 +806,39 @@ class _RVMBackend:
         self._trt_seed_shape = None
         return self._session_description()
 
+    def _select_cuda_model(self, base_model_path: Path) -> Path:
+        """Pick the FP16 export for CUDA inference when it is a clear win."""
+        fp16 = _RVM_FP16_MODELS.get(base_model_path.name)
+        if (
+            fp16 is None
+            or self._cpu_only
+            or self._trt_requested
+            or os.getenv("NVBROADCAST_RVM_FP32") == "1"
+            or "CUDAExecutionProvider" not in ort.get_available_providers()
+            or not _gpu_has_fast_fp16(self._gpu_index)
+        ):
+            return base_model_path
+        filename, sha256 = fp16
+        try:
+            return _download_model(filename, _RVM_RELEASE + filename, sha256)
+        except Exception as exc:
+            print(f"[NV Broadcast] FP16 RVM unavailable, using FP32: {exc}", flush=True)
+            return base_model_path
+
+    def _io_dtype(self) -> type:
+        session = self.session
+        cached_session, dtype = self._io_dtype_cache
+        if cached_session is not session:
+            dtype = _session_io_dtype(session)
+            self._io_dtype_cache = (session, dtype)
+        return dtype
+
+    def _match_state_dtype(self, dtype) -> None:
+        """Recurrent state follows the active session across FP16/FP32 swaps."""
+        if self._r1 is not None and self._r1.dtype != dtype:
+            self._r1, self._r2, self._r3, self._r4 = (
+                r.astype(dtype) for r in (self._r1, self._r2, self._r3, self._r4))
+
     def _session_description(self) -> str:
         device = _get_device_name(self.session, self._gpu_index)
         msg = f"RVM loaded on {device} | {QUALITY_PRESETS[self._quality]['label']}"
@@ -760,7 +861,7 @@ class _RVMBackend:
             return
         self._release_active_session()
         self.reset_state()
-        self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+        self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
@@ -792,7 +893,7 @@ class _RVMBackend:
             return
         self._release_active_session()
         self.reset_state()
-        self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+        self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
 
     def _sync_runtime_provider_state(self) -> None:
         """Report provider fallback and keep TensorRT flags aligned with the session."""
@@ -874,7 +975,7 @@ class _RVMBackend:
             fallback_reason = f"the original runtime failure ({exc})"
             try:
                 self.session = _create_session(
-                    self._base_model_path,
+                    self._cuda_model_path or self._base_model_path,
                     self._gpu_index,
                     use_tensorrt=False,
                 )
@@ -964,7 +1065,7 @@ class _RVMBackend:
             self._trt_session_shape = None
             self._active_trt = False
             if self.session is None or "CUDAExecutionProvider" not in self.session.get_providers()[0]:
-                self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+                self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
             return
 
         old_session = self.session
@@ -1054,6 +1155,11 @@ class _RVMBackend:
         np.multiply(rgb.transpose(2, 0, 1), np.float32(1.0 / 255.0),
                     out=src[0], dtype=np.float32)
         self._ensure_state_shape(infer_w, infer_h)
+        src32 = src
+        io_dtype = self._io_dtype()
+        if io_dtype is not np.float32:
+            src = src32.astype(io_dtype)
+        self._match_state_dtype(io_dtype)
 
         inputs = {
             'src': src,
@@ -1066,7 +1172,10 @@ class _RVMBackend:
         output_names = ['pha', 'r1o', 'r2o', 'r3o', 'r4o']
         try:
             if self._trt_requested and not self._trt_disabled:
-                self._ensure_trt_state(src, infer_w, infer_h)
+                # TensorRT engines are built from the FP32 model.
+                self._ensure_trt_state(src32, infer_w, infer_h)
+                self._match_state_dtype(self._io_dtype())
+                inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                 inputs['r1i'] = self._r1
                 inputs['r2i'] = self._r2
                 inputs['r3i'] = self._r3
@@ -1075,6 +1184,8 @@ class _RVMBackend:
         except Exception as exc:
             if self._active_trt:
                 self._fallback_to_cuda()
+                self._match_state_dtype(self._io_dtype())
+                inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                 inputs['r1i'] = self._r1
                 inputs['r2i'] = self._r2
                 inputs['r3i'] = self._r3
@@ -1087,6 +1198,7 @@ class _RVMBackend:
                         print(f"[NV Broadcast] RVM state reset after recoverable shape transition: {exc}", flush=True)
                         self._reset_retry_logged = True
                     self.reset_state()
+                    self._match_state_dtype(self._io_dtype())
                     self._state_input_shape = (infer_w, infer_h)
                     inputs['r1i'] = self._r1
                     inputs['r2i'] = self._r2
@@ -1094,6 +1206,8 @@ class _RVMBackend:
                     inputs['r4i'] = self._r4
                     outputs = self.session.run(output_names, inputs)
                 elif self._is_cuda_runtime_error(exc) and self._recover_cuda_session(exc):
+                    self._match_state_dtype(self._io_dtype())
+                    inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                     inputs['r1i'] = self._r1
                     inputs['r2i'] = self._r2
                     inputs['r3i'] = self._r3
@@ -1104,6 +1218,8 @@ class _RVMBackend:
 
         self._sync_runtime_provider_state()
         alpha = outputs[0][0, 0]
+        if alpha.dtype != np.float32:
+            alpha = alpha.astype(np.float32)
         self._r1, self._r2 = outputs[1], outputs[2]
         self._r3, self._r4 = outputs[3], outputs[4]
         self._state_input_shape = (infer_w, infer_h)
@@ -1163,19 +1279,20 @@ class _RVMBackend:
         Returns the seed frame's alpha (numpy, at infer resolution).
         """
         cp = self._cupy
+        io_dtype = self._io_dtype()
         inputs = {
-            'src': cp.asnumpy(src_gpu),
-            'r1i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r2i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r3i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r4i': np.zeros((1, 1, 1, 1), dtype=np.float32),
+            'src': cp.asnumpy(src_gpu).astype(io_dtype, copy=False),
+            'r1i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r2i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r3i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r4i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
             'downsample_ratio': self._downsample_ratio,
         }
         outputs = self.session.run(None, inputs, run_options)
         self._r_gpu_in = [cp.asarray(outputs[i]) for i in (2, 3, 4, 5)]
         self._r_gpu_out = [cp.empty_like(x) for x in self._r_gpu_in]
-        self._fgr_gpu = cp.empty((1, 3, infer_h, infer_w), dtype=cp.float32)
-        self._pha_gpu = cp.empty((1, 1, infer_h, infer_w), dtype=cp.float32)
+        self._fgr_gpu = cp.empty((1, 3, infer_h, infer_w), dtype=io_dtype)
+        self._pha_gpu = cp.empty((1, 1, infer_h, infer_w), dtype=io_dtype)
         self._iob_shape = (infer_w, infer_h)
         self._iob_active = True
         self._state_input_shape = (infer_w, infer_h)
@@ -1207,6 +1324,9 @@ class _RVMBackend:
 
         src_gpu = self._preprocess_gpu(frame_gpu, infer_w, infer_h)
         self._ensure_state_shape(infer_w, infer_h)
+        io_dtype = self._io_dtype()
+        if io_dtype is not np.float32:
+            src_gpu = src_gpu.astype(io_dtype)
 
         if not self._iob_active or self._iob_shape != (infer_w, infer_h):
             alpha_small = cp.asarray(
@@ -1215,26 +1335,26 @@ class _RVMBackend:
             io = self.session.io_binding()
             io.bind_input(
                 'src', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=tuple(src_gpu.shape),
+                element_type=io_dtype, shape=tuple(src_gpu.shape),
                 buffer_ptr=src_gpu.data.ptr)
             for name, buf in zip(('r1i', 'r2i', 'r3i', 'r4i'), self._r_gpu_in):
                 io.bind_input(
                     name, device_type='cuda', device_id=self._gpu_index,
-                    element_type=np.float32, shape=tuple(buf.shape),
+                    element_type=io_dtype, shape=tuple(buf.shape),
                     buffer_ptr=buf.data.ptr)
             io.bind_cpu_input('downsample_ratio', self._downsample_ratio)
             io.bind_output(
                 'fgr', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=tuple(self._fgr_gpu.shape),
+                element_type=io_dtype, shape=tuple(self._fgr_gpu.shape),
                 buffer_ptr=self._fgr_gpu.data.ptr)
             io.bind_output(
                 'pha', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=(1, 1, infer_h, infer_w),
+                element_type=io_dtype, shape=(1, 1, infer_h, infer_w),
                 buffer_ptr=self._pha_gpu.data.ptr)
             for name, buf in zip(('r1o', 'r2o', 'r3o', 'r4o'), self._r_gpu_out):
                 io.bind_output(
                     name, device_type='cuda', device_id=self._gpu_index,
-                    element_type=np.float32, shape=tuple(buf.shape),
+                    element_type=io_dtype, shape=tuple(buf.shape),
                     buffer_ptr=buf.data.ptr)
             # ORT executes on its EP-level stream, which does not wait for
             # cupy's null stream: without this fence it can read src_gpu
@@ -1251,6 +1371,8 @@ class _RVMBackend:
             self._r_gpu_in, self._r_gpu_out = self._r_gpu_out, self._r_gpu_in
             alpha_small = self._pha_gpu[0, 0]
 
+        if alpha_small.dtype != cp.float32:
+            alpha_small = alpha_small.astype(cp.float32)
         if alpha_small.shape[0] != height or alpha_small.shape[1] != width:
             from cupyx.scipy import ndimage as cndi
             alpha_small = cp.clip(alpha_small, 0, 1)
