@@ -17,6 +17,12 @@ selected input to return.
 [#231](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/231),
 [#233](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/233))
 
+At startup, Broadcast marks an unplugged saved Linux microphone or macOS
+microphone as unavailable when it has a persistent device identifier. Select
+a connected input to change the microphone for Rec and Meeting.
+([#262](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/262),
+[#263](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/263))
+
 The GoXLR reporter observed no noticeable delay in TeamSpeak or T3 Code after
 several days with the developmental backlog fix. They plan to test microphone
 names and restart recovery when the combined fixes ship. A controlled Flatpak

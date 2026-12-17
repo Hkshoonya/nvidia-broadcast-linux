@@ -56,6 +56,11 @@ is the current public release.
 - **Quit promptly during meeting model setup.** Closing Broadcast cancels a
   meeting model that is still loading, including when network requests are
   retrying. ([#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246))
+- **Keep an unplugged microphone selected at startup.** Broadcast marks saved
+  Linux and macOS inputs with persistent device identifiers as unavailable.
+  Select a connected microphone to change the input for Rec and Meeting.
+  ([#262](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/262),
+  [#263](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/263))
 - **Keep Meeting transcription audio flowing.** Meeting checks the selected
   microphone and keeps an idle speaker monitor from stalling its recording
   clock. ([#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253))
