@@ -57,10 +57,15 @@ class _Nvml:
 class PerfMonitor:
     """Polls GPU stats and tracks FPS."""
 
+    # With no frame for this long the reading drops to 0 instead of
+    # repeating the last rate (pause, power save, a stalled pipeline).
+    STALE_AFTER_SECONDS = 1.5
+
     def __init__(self, gpu_index: int = 0):
         self._fps = 0.0
         self._frame_count = 0
         self._last_fps_time = time.monotonic()
+        self._last_tick: float | None = None
         self._gpu_index = gpu_index
         self._gpu_util = 0
         self._vram_used = 0
@@ -79,8 +84,18 @@ class PerfMonitor:
 
     def tick(self):
         """Call once per processed frame to track FPS."""
-        self._frame_count += 1
         now = time.monotonic()
+        last = self._last_tick
+        if last is not None and now - last > self.STALE_AFTER_SECONDS:
+            # Frames start again after a gap: this frame opens a new
+            # window instead of averaging across the gap.
+            self._fps = 0.0
+            self._frame_count = 0
+            self._last_fps_time = now
+            self._last_tick = now
+            return
+        self._last_tick = now
+        self._frame_count += 1
         elapsed = now - self._last_fps_time
         if elapsed >= 0.5:
             self._fps = self._frame_count / elapsed
@@ -89,6 +104,9 @@ class PerfMonitor:
 
     @property
     def fps(self) -> float:
+        last = self._last_tick
+        if last is not None and time.monotonic() - last > self.STALE_AFTER_SECONDS:
+            return 0.0
         return self._fps
 
     @property
@@ -116,7 +134,7 @@ class PerfMonitor:
 
     def format_status(self) -> str:
         """Format as a status bar string."""
-        parts = [f"{self._fps:.0f} fps"]
+        parts = [f"{self.fps:.0f} fps"]
         if self._vram_total > 0:
             parts.append(f"GPU {self._gpu_index} {self._gpu_util}%")
             parts.append(f"VRAM {self._vram_used}MB/{self._vram_total}MB")
