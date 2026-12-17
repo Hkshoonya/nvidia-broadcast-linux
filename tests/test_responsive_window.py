@@ -936,9 +936,12 @@ class ResponsiveWindowTests(unittest.TestCase):
         for width, height in ((1280, 900), (420, 540)):
             with self.subTest(width=width):
                 self._show(width, height)
+                # Compact widths show one section at a time (Camera tab).
                 main = (self.window._camera_selector._dropdown,
-                        self.window._mic_selector._dropdown,
-                        self.window._bg_toggle, self.window._noise_toggle)
+                        self.window._bg_toggle)
+                if not self.window._compact_controls:
+                    main += (self.window._mic_selector._dropdown,
+                             self.window._noise_toggle)
                 for widget in main:
                     self.assertTrue(widget.get_mapped())
                 self.assertFalse(self.window._format_selector._dropdown.get_mapped())
