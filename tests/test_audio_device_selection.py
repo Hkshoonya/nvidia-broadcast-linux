@@ -59,23 +59,58 @@ class MicrophoneSelectionTests(unittest.TestCase):
         window._mic_selector.set_selected_index.assert_called_once_with(1)
         window._app.set_microphone.assert_not_called()
 
-    def test_missing_saved_microphone_falls_back_to_visible_device(self):
+    @mock.patch("nvbroadcast.ui.window.IS_LINUX", True)
+    def test_missing_named_microphone_stays_selected_until_user_picks_another(self):
+        saved = "alsa_input.unplugged"
         mics = [{"name": "Desk Mic", "device": "alsa_input.desk"}]
-        window = self._window(mics, saved="alsa_input.unplugged")
+        window = self._window(mics, saved=saved)
 
         window._populate_mics()
 
-        window._mic_selector.set_selected_index.assert_called_once_with(0)
+        window._mic_selector.set_devices.assert_called_once_with([
+            *mics, {"name": "Saved microphone unavailable", "device": saved},
+        ])
+        window._mic_selector.set_selected_index.assert_called_once_with(1)
+        window._app.set_microphone.assert_not_called()
+
+        window.set_status = mock.Mock()
+        window._on_mic_changed(window._mic_selector, "alsa_input.desk")
+
         window._app.set_microphone.assert_called_once_with("alsa_input.desk")
 
-    def test_default_fallback_clears_a_missing_saved_microphone(self):
+    @mock.patch("nvbroadcast.ui.window.IS_LINUX", True)
+    def test_default_fallback_does_not_clear_a_missing_named_microphone(self):
         mics = [{"name": "Default Microphone", "device": ""}]
-        window = self._window(mics, saved="alsa_input.unplugged")
+        saved = "alsa_input.unplugged"
+        window = self._window(mics, saved=saved)
+
+        window._populate_mics()
+
+        window._mic_selector.set_devices.assert_called_once_with([
+            {"name": "Saved microphone unavailable", "device": saved},
+        ])
+        window._mic_selector.set_selected_index.assert_called_once_with(0)
+        window._app.set_microphone.assert_not_called()
+
+    def test_default_fallback_clears_a_missing_legacy_microphone_id(self):
+        mics = [{"name": "Default Microphone", "device": ""}]
+        window = self._window(mics, saved="55")
 
         window._populate_mics()
 
         window._mic_selector.set_selected_index.assert_called_once_with(0)
         window._app.set_microphone.assert_called_once_with("")
+
+    @mock.patch("nvbroadcast.ui.window.IS_LINUX", False)
+    def test_missing_coreaudio_microphone_retains_existing_fallback(self):
+        mics = [{"name": "Built-in Microphone", "device": "coreaudio:uid:builtin"}]
+        window = self._window(mics, saved="coreaudio:uid:unplugged")
+
+        window._populate_mics()
+
+        window._mic_selector.set_devices.assert_called_once_with(mics)
+        window._mic_selector.set_selected_index.assert_called_once_with(0)
+        window._app.set_microphone.assert_called_once_with("coreaudio:uid:builtin")
 
     def test_empty_device_list_does_not_change_configuration(self):
         window = self._window([])

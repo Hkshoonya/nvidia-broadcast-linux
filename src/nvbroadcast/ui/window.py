@@ -2493,15 +2493,24 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
     def _populate_mics(self):
         try:
             mics = self._app.list_microphones()
+            saved = self._app.config.audio.mic_device
+            selected_index = next(
+                (i for i, mic in enumerate(mics) if mic["device"] == saved),
+                None,
+            )
+            if selected_index is None:
+                selected_index = 0
+                if IS_LINUX and saved and not saved.isdigit():
+                    # Keep this explicit route when discovery cannot see it.
+                    # Reopening with a device unplugged must not switch inputs.
+                    mics = [mic for mic in mics if mic["device"]]
+                    selected_index = len(mics)
+                    mics.append({"name": "Saved microphone unavailable", "device": saved})
+
             self._mic_selector.set_devices(mics)
             if not mics:
                 return
 
-            saved = self._app.config.audio.mic_device
-            selected_index = next(
-                (i for i, mic in enumerate(mics) if mic["device"] == saved),
-                0,
-            )
             selected_device = mics[selected_index]["device"]
             self._mic_selector.set_selected_index(selected_index)
 
