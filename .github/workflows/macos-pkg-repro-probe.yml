@@ -1,0 +1,33 @@
+name: macOS unsigned PKG reproducibility probe
+on:
+  push:
+    branches: [verify/v156-macos-pkg-epoch-20261217]
+    paths:
+      - .github/workflows/macos-pkg-repro-probe.yml
+      - .github/probes/macos_pkg_repro.py
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    if: github.repository == 'Hkshoonya/nvidia-broadcast-linux'
+    runs-on: macos-15
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
+        with:
+          python-version: '3.13'
+      - name: Compare unsigned packages built from the frozen source
+        run: python3 .github/probes/macos_pkg_repro.py
+      - name: Retain metadata comparison only
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: macos-pkg-epoch-e0a840a
+          path: ${{ runner.temp }}/nvb-pkg-repro.json
+          if-no-files-found: error
+          retention-days: 14
