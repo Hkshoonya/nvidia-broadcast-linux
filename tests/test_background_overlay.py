@@ -911,6 +911,59 @@ class BackgroundOverlayTests(unittest.TestCase):
         ):
             self.assertFalse(effects.gpu_output_eligible())
 
+    def _eligibility_effects(self, mode):
+        effects = self._make_effects()
+        effects._initialized = True
+        effects._bg_removal_enabled = True
+        effects._compositing = "cupy"
+        effects._cupy = types.SimpleNamespace(ndarray=type("DeviceArray", (), {}))
+        effects._use_fused_kernel = True
+        effects._edge_refine_enabled = False
+        effects._bg_mode = mode
+        backend = mock.Mock()
+        backend.session.get_providers.return_value = ["CUDAExecutionProvider"]
+        effects._backend = backend
+        return effects
+
+    def _check_while_inference_holds_the_lock(self, effects):
+        held, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+
+        def inference():
+            with effects._lock:
+                held.set()
+                release.wait(5)
+
+        threading.Thread(target=inference, daemon=True).start()
+        self.assertTrue(held.wait(1))
+        result = []
+        # The capture route check; gpu_output_eligible() rechecks under the
+        # lock right before compositing.
+        checker = threading.Thread(
+            target=lambda: result.append(effects.can_route_gpu_output()), daemon=True)
+        with mock.patch.object(self.effects_module, "_get_fused_kernel",
+                               return_value=object()):
+            started = time.monotonic()
+            checker.start()
+            checker.join(1)
+        self.assertFalse(checker.is_alive(), "eligibility waited for inference")
+        self.assertLess(time.monotonic() - started, 0.5)
+        return result[0]
+
+    def test_capture_route_never_waits_for_inference_in_replace_mode(self):
+        effects = self._eligibility_effects("replace")
+        self.assertFalse(self._check_while_inference_holds_the_lock(effects))
+        effects._backend.session.get_providers.assert_not_called()
+
+    def test_capture_route_never_waits_for_inference_in_blur_mode(self):
+        effects = self._eligibility_effects("blur")
+        self.assertTrue(self._check_while_inference_holds_the_lock(effects))
+
+    def test_capture_route_still_honors_an_engine_reload(self):
+        effects = self._eligibility_effects("blur")
+        effects._engine_reload_in_progress = True
+        self.assertFalse(self._check_while_inference_holds_the_lock(effects))
+
     def test_engine_reload_warms_backend_before_swap(self):
         effects = self._make_effects()
         effects._initialized = True

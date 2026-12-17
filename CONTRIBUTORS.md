@@ -211,6 +211,18 @@ Atomic settings saves and backup recovery.
   settings from the backup when the main file was missing
   ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)).
 
+### BroOtti ([@BroOtti](https://github.com/BroOtti))
+
+**Areas:** Video pipeline; Hardware testing.
+
+Reproduction and live hardware testing of pipelined background inference.
+
+- Reproduced uneven DocZeus background replacement on a 1080p60 camera and
+  tested the pipelined inference stages live across Stop/Start, effect and
+  resolution changes with recording enabled
+  ([#220](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/220)).
+- Code prepared with an AI assistant, as disclosed in the pull request.
+
 ## Other Community Contributions
 
 Bug reports, reproduction details, hardware testing, review comments,

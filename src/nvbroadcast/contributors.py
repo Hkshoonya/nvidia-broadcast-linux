@@ -136,6 +136,13 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
         summary="Atomic settings saves and backup recovery.",
         evidence=_pull_requests(256),
     ),
+    Contributor(
+        "BroOtti", "BroOtti", tier=ContributionTier.CONTRIBUTOR,
+        areas=("Video pipeline", "Hardware testing"),
+        summary="Reproduction and live hardware testing of pipelined background inference.",
+        evidence=_pull_requests(220),
+        delivery_note="Code prepared with an AI assistant, as disclosed in the pull request.",
+    ),
 )
 
 CONTRIBUTOR_GITHUB_LOGINS = frozenset(

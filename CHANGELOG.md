@@ -45,6 +45,28 @@
   ([#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
   [#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225))
 
+- **Smoother inline background replacement** - Inline-inference modes
+  (DocZeus, CUDA High Quality/Balanced, CUDA Fast replace) now overlap model
+  inference, matte refinement and the replacement matte of newer frames with
+  compositing an older one on dedicated worker threads, and replace-mode
+  fringe cleanup runs alongside the final matte. Every composite still uses
+  its own frame's matte and each stage keeps its history in frame order, so
+  rendered frames are unchanged; output trails capture by up to three frames.
+  Each delayed frame keeps its own capture timestamp and capture generation
+  for the virtual camera and recordings, frames from a replaced capture are
+  dropped, and no frame older than its 500 ms age limit is delivered or
+  waited for. An incomplete delayed frame is rejected before its timestamp
+  is used. If a stalled stage job outlives the bounded drain at Start, Stop
+  or the switch to the async alpha worker, the matte reset and the async
+  worker wait for it, and every frame path skips inference meanwhile without
+  blocking the capture thread. Quit no longer waits for a stalled inference
+  job: the process exits without tearing down what the job still uses, and
+  the per-frame GPU eligibility check never waits for the inference lock, so
+  stopping capture cannot hang behind it.
+  Several full-frame matte steps also avoid redundant temporaries with
+  bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
+  the serial path.
+
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
 **Published December 11, 2026.** Get the native installers from

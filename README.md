@@ -860,8 +860,9 @@ for preventing accidental slider changes during page scrolling;
 [Braden Conrad](https://github.com/bconrad162) for Snap virtual camera detection,
 CUDA library loading and DeepFilterNet strength alignment;
 [MrElmida](https://github.com/MrElmida) for isolating source installations from
-distro TensorFlow; and [SujalMeghwal](https://github.com/SujalMeghwal) for
-atomic settings saves and backup recovery.
+distro TensorFlow; [SujalMeghwal](https://github.com/SujalMeghwal) for
+atomic settings saves and backup recovery; and [BroOtti](https://github.com/BroOtti) for reproducing and
+live-testing pipelined background inference.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it
