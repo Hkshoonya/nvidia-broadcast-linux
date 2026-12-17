@@ -320,6 +320,7 @@ tests/fixtures/rpm_signing_interop.py
 tests/test_app_audio_policy.py
 tests/test_app_gpu_frame_policy.py
 tests/test_app_hotkeys.py
+tests/test_app_updates.py
 tests/test_app_vcam_policy.py
 tests/test_application_identity.py
 tests/test_arch_support.py

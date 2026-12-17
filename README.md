@@ -932,9 +932,10 @@ Python 3.14 source installation and binding checks;
 system-provided ONNX Runtime packages; [JZomDev](https://github.com/JZomDev)
 for preventing accidental slider changes during page scrolling;
 [Braden Conrad](https://github.com/bconrad162) for Snap virtual camera detection,
-CUDA library loading and DeepFilterNet strength alignment; and
+CUDA library loading and DeepFilterNet strength alignment;
 [MrElmida](https://github.com/MrElmida) for isolating source installations from
-distro TensorFlow.
+distro TensorFlow; and [SujalMeghwal](https://github.com/SujalMeghwal) for
+atomic settings saves and backup recovery.
 
 See [CONTRIBUTORS.md](CONTRIBUTORS.md) for the reviewed evidence and delivery
 status behind each credit. Recognizing accepted work does not imply that it

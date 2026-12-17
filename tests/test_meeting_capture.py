@@ -56,7 +56,7 @@ class MeetingAudioCaptureTests(unittest.TestCase):
         with mock.patch(
             "nvbroadcast.audio.meeting_capture.probe_audio_source",
             return_value=("pulsesrc", ""),
-        ), mock.patch(
+        ) as probe, mock.patch(
             "nvbroadcast.audio.meeting_capture.resolve_pulse_source_name",
             return_value="alsa_input.demo",
         ), mock.patch(
@@ -65,6 +65,7 @@ class MeetingAudioCaptureTests(unittest.TestCase):
         ):
             capture.build("59", "alsa_output.demo", "/tmp/meeting audio.wav")
         try:
+            probe.assert_called_once_with("59")
             self.assertEqual(
                 capture._pipeline.get_by_name("mic-src").get_property("device"),
                 "alsa_input.demo",
@@ -72,6 +73,12 @@ class MeetingAudioCaptureTests(unittest.TestCase):
             self.assertEqual(
                 capture._pipeline.get_by_name("speaker-src").get_property("device"),
                 "alsa_output.demo.monitor",
+            )
+            self.assertTrue(
+                capture._pipeline.get_by_name("mic-src").get_property("provide-clock")
+            )
+            self.assertFalse(
+                capture._pipeline.get_by_name("speaker-src").get_property("provide-clock")
             )
             self.assertEqual(
                 capture._pipeline.get_by_name("meeting-file").get_property("location"),
@@ -96,8 +103,8 @@ class MeetingAudioCaptureTests(unittest.TestCase):
             self.skipTest("pulsesrc unavailable")
         with mock.patch(
             "nvbroadcast.audio.meeting_capture.probe_audio_source",
-            return_value=("pulsesrc", ""),
-        ), mock.patch(
+            side_effect=[(None, "Selected microphone is unavailable"), ("pulsesrc", "")],
+        ) as probe, mock.patch(
             "nvbroadcast.audio.meeting_capture.resolve_pulse_source_name",
             return_value="",
         ), mock.patch(
@@ -106,12 +113,24 @@ class MeetingAudioCaptureTests(unittest.TestCase):
         ):
             capture.build("123", "", "/tmp/meeting.wav")
         try:
+            self.assertEqual(probe.call_args_list, [mock.call("123"), mock.call()])
             self.assertFalse(
                 capture._pipeline.get_by_name("mic-src").get_property("device")
             )
             self.assertIn("saved microphone unavailable", capture.route_warning)
         finally:
             capture.stop()
+
+    def test_missing_named_microphone_does_not_probe_default(self):
+        capture = MeetingAudioCapture()
+        with mock.patch(
+            "nvbroadcast.audio.meeting_capture.probe_audio_source",
+            return_value=(None, "Selected microphone is unavailable"),
+        ) as probe, self.assertRaisesRegex(RuntimeError, "Selected microphone is unavailable"):
+            capture.build("alsa_input.absent", "", "/tmp/meeting.wav")
+
+        probe.assert_called_once_with("alsa_input.absent")
+        self.assertIsNone(capture._pipeline)
 
     def test_stale_numeric_speaker_omits_monitor_but_keeps_microphone(self):
         capture = MeetingAudioCapture()
