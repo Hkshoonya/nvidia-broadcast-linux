@@ -601,6 +601,7 @@ pythonPackages.buildPythonApplication (finalAttrs: {
     pulseaudio
     pythonPackages.pytestCheckHook
     pythonPackages.jsonschema
+    pythonPackages.pyyaml
     v4l-utils-headless
     writableTmpDirAsHomeHook
   ];
