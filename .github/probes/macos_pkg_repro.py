@@ -137,6 +137,42 @@ def xar(pkg):
                      "xar_creation_time": toc.findtext("creation-time"), "members": entries}, stable_toc
 
 
+def canonical_unsigned_product(pkg, epoch):
+    """Normalize build-specific TOC fields in a validated unsigned test PKG."""
+    original_members, _, _ = xar(pkg)
+    header_format = ">4sHHQQI"
+    magic, header, version, length, _, algorithm = struct.unpack_from(header_format, pkg)
+    document = ET.fromstring(zlib.decompress(pkg[header:header + length]))
+    toc = document.find("toc")
+    utc = time.gmtime(epoch)
+    toc.find("creation-time").text = time.strftime("%Y-%m-%dT%H:%M:%S", utc)
+    for index, item in enumerate(toc.iter("file"), 1):
+        file_timestamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", utc)
+        stable_fields = {
+            "mtime": file_timestamp,
+            "ctime": file_timestamp,
+            "atime": file_timestamp,
+            "inode": str(index),
+            "deviceno": "0",
+            "FinderCreateTime/time": toc.findtext("creation-time"),
+            "FinderCreateTime/nanoseconds": "0",
+        }
+        for name, value in stable_fields.items():
+            field = item.find(name)
+            if field is not None:
+                field.text = value
+    xml = ET.tostring(document, encoding="utf-8", xml_declaration=True)
+    compressed = zlib.compress(xml, level=9)
+    heap = bytearray(pkg[header + length:])
+    offset = int(toc.findtext("checksum/offset"))
+    heap[offset:offset + 20] = hashlib.sha1(compressed).digest()
+    result = struct.pack(header_format, magic, header, version, len(compressed), len(xml), algorithm)
+    result += compressed + heap
+    normalized_members, _, _ = xar(result)
+    assert normalized_members == original_members
+    return result
+
+
 def cpio(member):
     assert member[:3] == b"\x1f\x8b\x08"
     raw = gzip.decompress(member)
@@ -223,6 +259,7 @@ def main():
         "builds": {},
     }
     stable_toc_lines = {}
+    normalized_pkg_hashes = {}
     with tempfile.TemporaryDirectory(prefix="nvb-pkg-repro-", dir=temp) as tmp:
         work = Path(tmp)
         wrapper = work / "bin/pkgbuild"
@@ -239,12 +276,22 @@ def main():
             manifest["bom"] = bom(content[COMPONENT + "Bom"])
             manifest["cpio"] = {name: cpio(content[COMPONENT + name]) for name in ("Payload", "Scripts")}
             report["builds"][label] = manifest
+            normalized = work / f"{label}-normalized.pkg"
+            normalized.write_bytes(canonical_unsigned_product(data, epoch))
+            normalized_pkg_hashes[label] = sha(normalized.read_bytes())
+            subprocess.run(
+                ["/usr/sbin/pkgutil", "--expand-full", str(normalized), str(work / f"{label}-expanded")],
+                check=True,
+            )
             if label != "second":
                 time.sleep(2)
     control, first, second = (report["builds"][key] for key in ("control", "first", "second"))
     epoch_time = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(epoch))
     report["comparison"] = {
         "unsigned_pkg_equal": first["sha256"] == second["sha256"],
+        "normalized_unsigned_pkg_sha256": normalized_pkg_hashes,
+        "normalized_unsigned_pkg_equal": len(set(normalized_pkg_hashes.values())) == 1,
+        "normalized_pkgutil_expand_full_passed": True,
         "xar_toc_equal": first["xar_toc_sha256"] == second["xar_toc_sha256"],
         "xar_stable_toc_equal": first["xar_stable_toc_sha256"] == second["xar_stable_toc_sha256"],
         "xar_stable_toc_matches_control": first["xar_stable_toc_sha256"] == control["xar_stable_toc_sha256"],
