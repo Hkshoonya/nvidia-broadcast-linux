@@ -467,8 +467,18 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         # Preview controls bar
         preview_bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         preview_bar.set_hexpand(True)
+        preview_bar.set_margin_start(16)
         preview_bar.set_margin_end(16)
         preview_bar.set_margin_top(2)
+        self._settings_open = False
+        self._settings_btn = Gtk.ToggleButton()
+        self._settings_btn.set_child(Adw.ButtonContent(
+            icon_name="emblem-system-symbolic", label="Settings",
+        ))
+        self._settings_btn.add_css_class("flat")
+        self._settings_btn.set_tooltip_text("Show all camera and audio settings")
+        self._settings_btn.connect("toggled", self._on_settings_toggled)
+        preview_bar.append(self._settings_btn)
         preview_bar.append(Gtk.Box(hexpand=True))
 
         self._freeze_btn = Gtk.ToggleButton(label="Pause View")
@@ -507,10 +517,15 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         controls.set_margin_bottom(8)
         self._controls_flow = controls
 
-        cam = self._build_camera_section()
+        # Every card is built once for the Settings page. The controls used
+        # during a call are then moved out of those cards onto the main page,
+        # so each widget keeps a single owner and its existing handlers.
+        cam_settings = self._build_camera_section()
+        aud_settings = self._build_audio_section()
+        cam = self._build_quick_camera_section()
         cam.set_hexpand(True)
         controls.append(cam)
-        aud = self._build_audio_section()
+        aud = self._build_quick_audio_section()
         aud.set_hexpand(True)
         controls.append(aud)
         self._camera_flow_child = controls.get_child_at_index(0)
@@ -547,6 +562,34 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         controls_pane = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         controls_pane.append(section_nav)
         controls_pane.append(scroll)
+
+        # Settings page: the full cards, in place of the main controls while
+        # the preview stays visible above for live tuning.
+        settings_flow = Gtk.FlowBox()
+        settings_flow.set_selection_mode(Gtk.SelectionMode.NONE)
+        settings_flow.set_min_children_per_line(1)
+        settings_flow.set_max_children_per_line(2)
+        settings_flow.set_column_spacing(16)
+        settings_flow.set_row_spacing(16)
+        settings_flow.set_margin_start(16)
+        settings_flow.set_margin_end(16)
+        settings_flow.set_margin_top(12)
+        settings_flow.set_margin_bottom(8)
+        for section in (cam_settings, aud_settings):
+            section.set_hexpand(True)
+            settings_flow.append(section)
+        for index in (0, 1):
+            child = settings_flow.get_child_at_index(index)
+            child.set_focusable(False)
+            child.set_hexpand(True)
+        self._settings_flow = settings_flow
+        settings_scroll = Gtk.ScrolledWindow()
+        settings_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        settings_scroll.set_vexpand(True)
+        settings_scroll.set_child(settings_flow)
+        settings_scroll.set_visible(False)
+        self._settings_scroll = settings_scroll
+        controls_pane.append(settings_scroll)
         paned.set_end_child(controls_pane)
 
         paned.set_position(450)
@@ -866,7 +909,11 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
             self._audio_section_btn.set_active(self._active_section == "audio")
         finally:
             self._switching_section = False
-        self._section_nav.set_visible(compact)
+        self._section_nav.set_visible(compact and not self._settings_open)
+        self._settings_flow.set_margin_start(4 if compact else 16)
+        self._settings_flow.set_margin_end(4 if compact else 16)
+        self._settings_flow.set_min_children_per_line(1 if compact else 2)
+        self._settings_flow.set_max_children_per_line(1 if compact else 2)
         self._camera_flow_child.set_visible(
             not compact or self._active_section == "camera"
         )
@@ -894,6 +941,62 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         if self._compact_controls:
             self._set_compact_sections(True)
             self._controls_scroll.get_vadjustment().set_value(0)
+
+    def _on_settings_toggled(self, button):
+        self._settings_open = button.get_active()
+        self._controls_scroll.set_visible(not self._settings_open)
+        self._settings_scroll.set_visible(self._settings_open)
+        self._section_nav.set_visible(
+            self._compact_controls and not self._settings_open
+        )
+        scroll = self._settings_scroll if self._settings_open else self._controls_scroll
+        scroll.get_vadjustment().set_value(0)
+        button.set_tooltip_text(
+            "Back to the main controls" if self._settings_open
+            else "Show all camera and audio settings"
+        )
+
+    @staticmethod
+    def _quick_section(title: str, widgets) -> Gtk.Widget:
+        """A main-page section: a label and one card holding existing rows."""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        hdr = Gtk.Label(label=title)
+        hdr.add_css_class("section-header")
+        hdr.set_xalign(0)
+        box.append(hdr)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        card.add_css_class("effect-card")
+        card.add_css_class("quick-card")
+        for widget in widgets:
+            if widget is None:
+                continue
+            parent = widget.get_parent()
+            if parent is not None:
+                parent.remove(widget)
+            card.append(widget)
+        box.append(card)
+        return box
+
+    def _build_quick_camera_section(self) -> Gtk.Widget:
+        return self._quick_section("Camera", (
+            self._camera_selector.get_parent(),  # source + refresh
+            self._bg_toggle,
+            self._bg_mode,
+            self._autoframe_toggle,
+            self._eye_contact_toggle,
+            self._relighting_toggle,
+            self._beauty_toggle,
+        ))
+
+    def _build_quick_audio_section(self) -> Gtk.Widget:
+        return self._quick_section("Audio", (
+            self._mic_selector,
+            self._audio_note,
+            self._vu_meter.get_parent(),  # level meter row
+            self._noise_toggle,
+            self._vfx_toggle,
+            self._speaker_toggle,
+        ))
 
     def _build_camera_section(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
@@ -1346,6 +1449,7 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         self._mic_selector.connect("device-changed", self._on_mic_changed)
         mic_card.append(self._mic_selector)
         self._flatpak_pulse_note = None
+        self._audio_note = None
         if IS_MACOS or running_in_flatpak():
             if IS_MACOS:
                 note_text = (
@@ -1365,6 +1469,7 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
                 self._flatpak_pulse_note = audio_note
                 self._refresh_flatpak_pulse_note()
             mic_card.append(audio_note)
+            self._audio_note = audio_note
 
         # VU meter (progress bar showing mic level)
         vu_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -1504,7 +1609,8 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         spk_card.append(self._speaker_selector)
 
         self._speaker_toggle = EffectToggle(
-            "Noise Removal", "Unavailable on macOS" if IS_MACOS else "Remove noise from incoming audio"
+            "Speaker Noise Removal",
+            "Unavailable on macOS" if IS_MACOS else "Remove noise from incoming audio"
         )
         self._speaker_toggle.set_sensitive(not IS_MACOS)
         self._speaker_toggle.connect("toggled", self._on_speaker_toggled)

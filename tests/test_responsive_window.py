@@ -330,7 +330,13 @@ class ResponsiveWindowTests(unittest.TestCase):
                 self.assertTrue(update())
                 self.assertEqual(row.get_subtitle(), expected)
         self.assertIs(row.get_parent(), parent)
-        self.assertEqual(len(children), 3)
+        # Status updates reuse the switch row and add no rows of their own.
+        after = []
+        child = parent.get_first_child()
+        while child is not None:
+            after.append(child)
+            child = child.get_next_sibling()
+        self.assertEqual(after, children)
         success, bounds = row.compute_bounds(self.window.get_content())
         self.assertTrue(success)
         self.assertGreater(bounds.get_width(), 0)
@@ -871,6 +877,13 @@ class ResponsiveWindowTests(unittest.TestCase):
         self.assertLess(format_dropdown.measure(Gtk.Orientation.HORIZONTAL, -1).minimum, 200)
         self.assertIn("Chrome", format_dropdown.get_tooltip_text())
 
+        self.window._settings_btn.set_active(True)
+        self._settle()
+        _, bounds = format_dropdown.compute_bounds(self.window.get_content())
+        self.assertLessEqual(bounds.get_x() + bounds.get_width(), self.window.get_width())
+        self.window._settings_btn.set_active(False)
+        self._settle()
+
         self.window._audio_section_btn.set_active(True)
         self._settle()
         audio = self.controls.get_child_at_index(1)
@@ -892,6 +905,8 @@ class ResponsiveWindowTests(unittest.TestCase):
 
     def test_device_popup_keeps_full_names_at_compact_width(self):
         self._show(420, 540)
+        self.window._settings_btn.set_active(True)
+        self._settle()
         dropdown = self.window._format_selector._dropdown
         toggle = dropdown.get_first_child()
         toggle.set_active(True)
@@ -916,6 +931,40 @@ class ResponsiveWindowTests(unittest.TestCase):
                 for label in popup_labels
             ), device["name"])
         toggle.set_active(False)
+
+    def test_settings_page_swaps_with_main_controls(self):
+        for width, height in ((1280, 900), (420, 540)):
+            with self.subTest(width=width):
+                self._show(width, height)
+                main = (self.window._camera_selector._dropdown,
+                        self.window._mic_selector._dropdown,
+                        self.window._bg_toggle, self.window._noise_toggle)
+                for widget in main:
+                    self.assertTrue(widget.get_mapped())
+                self.assertFalse(self.window._format_selector._dropdown.get_mapped())
+
+                self.window._settings_btn.set_active(True)
+                self._settle()
+                self.assertFalse(self.scroll.get_visible())
+                self.assertFalse(self.section_nav.get_visible())
+                for widget in (self.window._format_selector._dropdown,
+                               self.window._speaker_selector._dropdown,
+                               self.window._blur_slider):
+                    self.assertTrue(widget.is_ancestor(self.window._settings_flow))
+                self.assertTrue(self.window._format_selector._dropdown.get_mapped())
+                success, bounds = self.window._settings_btn.compute_bounds(
+                    self.window.get_content()
+                )
+                self.assertTrue(success)
+                self.assertLessEqual(
+                    bounds.get_x() + bounds.get_width(), self.window.get_width()
+                )
+
+                self.window._settings_btn.set_active(False)
+                self._settle()
+                self.assertTrue(self.scroll.get_visible())
+                for widget in main:
+                    self.assertTrue(widget.get_mapped())
 
     def test_compact_about_closes_menu_before_opening_dialog(self):
         self._show(420, 540)

@@ -263,6 +263,11 @@ frame > border {
     margin: 0;
 }
 
+/* Main-page cards have no collapsible header. */
+.quick-card {
+    padding: 8px 16px;
+}
+
 /* Collapsible card header */
 .card-header-btn {
     background: transparent;
