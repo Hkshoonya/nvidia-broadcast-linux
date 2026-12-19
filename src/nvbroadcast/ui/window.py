@@ -1375,8 +1375,10 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
         self._vu_meter.set_hexpand(True)
         self._vu_meter.add_css_class("vu-meter")
         vu_box.append(self._vu_meter)
-        self._vu_db_label = Gtk.Label(label="-60 dB")
-        self._vu_db_label.set_size_request(50, -1)
+        self._vu_db_label = Gtk.Label(label="Off")
+        # Wide enough for "Not plugged in" without the bar jumping.
+        self._vu_db_label.set_size_request(104, -1)
+        self._vu_db_label.set_xalign(1)
         self._vu_db_label.add_css_class("device-label")
         vu_box.append(self._vu_db_label)
         mic_card.append(vu_box)
@@ -2743,14 +2745,53 @@ class NVBroadcastWindow(Adw.ApplicationWindow):
 
     # --- VU Meter ---
     def _start_vu_meter(self):
-        """Poll audio level and update VU meter every 100ms."""
+        """Poll audio level and update VU meter every 100ms.
+
+        When the bar is empty the label says why, if that is known: the
+        selected input's jack is empty ("Not plugged in", checked every 3 s
+        off the UI thread) or nothing has come through for a while ("No
+        signal"), instead of a silent "-60 dB".
+        """
+        import threading
+        import time
         from gi.repository import GLib
+        from nvbroadcast.audio.devices import source_plug_state
+        from nvbroadcast.audio.level_monitor import describe_level
+
+        state = {"plug": "", "checking": False, "checked_at": 0.0,
+                 "heard_at": time.monotonic()}
+
+        def _check_plug(source):
+            try:
+                state["plug"] = source_plug_state(source)
+            except Exception:
+                state["plug"] = ""
+            finally:
+                state["checking"] = False
+
         def _update():
-            if self._app._audio_pipeline and hasattr(self._app._audio_pipeline, '_level_monitor'):
-                mon = self._app._audio_pipeline._level_monitor
-                if mon:
-                    self._vu_meter.set_value(mon.level_normalized)
-                    self._vu_db_label.set_text(f"{mon.level_db:.0f} dB")
+            now = time.monotonic()
+            if not state["checking"] and now - state["checked_at"] >= 3.0:
+                state["checking"] = True
+                state["checked_at"] = now
+                source = getattr(getattr(self._app.config, "audio", None), "mic_device", "") or ""
+                threading.Thread(target=_check_plug, args=(source,), daemon=True).start()
+
+            mon = None
+            pipeline = self._app._audio_pipeline
+            if pipeline and hasattr(pipeline, '_level_monitor'):
+                mon = pipeline._level_monitor
+            level_db = None
+            if mon:
+                level_db = mon.level_db
+                if level_db > -59.5:
+                    state["heard_at"] = now
+                self._vu_meter.set_value(mon.level_normalized)
+            else:
+                state["heard_at"] = now
+                self._vu_meter.set_value(0.0)
+            self._vu_db_label.set_text(
+                describe_level(level_db, state["plug"], now - state["heard_at"]))
             return True  # Keep polling
         GLib.timeout_add(100, _update)
 

@@ -59,3 +59,25 @@ class AudioLevelMonitor:
     def peak_normalized(self) -> float:
         db = self.peak_db
         return max(0.0, (db + 60.0) / 60.0)
+
+
+# Seconds at the -60 dB floor before the meter says "No signal". A connected
+# mic in a quiet room still shows some noise above the floor; ten seconds of
+# none means the input is dead, muted at the hardware or in the wrong jack.
+NO_SIGNAL_AFTER_S = 10.0
+
+
+def describe_level(level_db: float | None, plug_state: str, silent_seconds: float) -> str:
+    """Text for the meter label: why the bar is empty when that is known.
+
+    `level_db` is None while no audio is being monitored. `plug_state` comes
+    from audio.devices.source_plug_state().
+    """
+    if plug_state == "unplugged":
+        return "Not plugged in"
+    if level_db is None:
+        return "Off"
+    if level_db <= -59.5 and silent_seconds >= NO_SIGNAL_AFTER_S:
+        return "No signal"
+    return f"{level_db:.0f} dB"
+
