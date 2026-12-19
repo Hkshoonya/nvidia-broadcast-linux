@@ -27,6 +27,7 @@
 @define-color border_subtle alpha(@window_fg_color, 0.08);
 @define-color border_default alpha(@window_fg_color, 0.12);
 @define-color border_strong alpha(@window_fg_color, 0.20);
+@define-color border_focus alpha(@window_fg_color, 0.45);
 
 @define-color text_primary @window_fg_color;
 @define-color text_secondary alpha(@window_fg_color, 0.72);
@@ -333,9 +334,17 @@ combobox > box > button:hover {
     border-color: @border_strong;
 }
 
+/* Focus stays neutral: green is reserved for the primary action and for
+   controls that are on (see the color rules at the top). */
 dropdown:focus-within > button,
 combobox:focus-within > box > button {
-    border-color: @nv_green;
+    border-color: @border_focus;
+}
+
+dropdown > button:focus-visible,
+combobox > box > button:focus-visible {
+    outline: 1px solid @border_focus;
+    outline-offset: -1px;
 }
 
 /* ── Switches ─────────────────────────────────────────────────────────────── */
@@ -401,7 +410,7 @@ entry {
 }
 
 entry:focus-within {
-    border-color: @nv_green;
+    border-color: @border_focus;
     outline: none;
 }
 
@@ -562,12 +571,38 @@ separator {
 }
 
 /* ── Popovers / menus ─────────────────────────────────────────────────────── */
+/* A popover must stand out from the card it opens over: its own surface
+   color, a stronger border and a shadow. With the card color it looked
+   see-through and its items ran into the rows behind it. */
 popover > contents,
 popover.menu > contents {
-    background-color: @bg_card;
-    border: 1px solid @border_default;
+    background-color: @popover_bg_color;
+    color: @popover_fg_color;
+    border: 1px solid @border_strong;
     border-radius: 0;
     padding: 4px;
+    box-shadow: 0 6px 16px alpha(black, 0.35);
+}
+
+/* The list inside a dropdown's popover is made of rows too. Without these
+   rules the card-row styling above (no side padding, 44px, no hover) leaks
+   into it, so item text sat flush against the popover edge. */
+.effect-card popover row,
+popover listview > row {
+    min-height: 32px;
+    padding: 4px 12px;
+    border-radius: 0;
+    background-color: transparent;
+}
+
+.effect-card popover row:hover,
+popover listview > row:hover {
+    background-color: @bg_raised_hover;
+}
+
+.effect-card popover row:selected,
+popover listview > row:selected {
+    background-color: @bg_raised_press;
 }
 
 popover modelbutton {
