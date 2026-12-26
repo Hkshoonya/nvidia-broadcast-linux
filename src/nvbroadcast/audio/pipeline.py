@@ -171,13 +171,15 @@ class AudioPipeline:
             return
 
         self._capture_pipeline = self._build_capture_pipeline()
+        if self._capture_pipeline is None:
+            return
         if not self._uses_loopback_virtual_mic:
             self._output_pipeline = self._build_output_pipeline()
 
         # Preserve the legacy attribute for callers/tests that still expect it.
         self._pipeline = self._capture_pipeline
 
-    def _build_capture_pipeline(self) -> Gst.Pipeline:
+    def _build_capture_pipeline(self) -> Gst.Pipeline | None:
         pipeline = Gst.Pipeline.new("nvbroadcast-audio-input")
 
         # Bigger capture blocks halve per-block Python/queue/pipe overhead
@@ -193,7 +195,13 @@ class AudioPipeline:
             source = Gst.ElementFactory.make("osxaudiosrc", "mic-source")
             if source is None:
                 raise RuntimeError("CoreAudio microphone capture is not installed")
-            source.set_property("device", resolve_coreaudio_device(self._mic_device))
+            try:
+                device_id = resolve_coreaudio_device(self._mic_device)
+            except ValueError as exc:
+                self.microphone_reselection_required = True
+                print(f"[NV Broadcast] {exc}; choose an available microphone", flush=True)
+                return None
+            source.set_property("device", device_id)
             source.set_property("latency-time", block_ms * 1000)
             source.set_property("buffer-time", block_ms * 4000)
         elif IS_LINUX and self._virtual_mic_backend == "pulse":
@@ -934,6 +942,11 @@ class AudioPipeline:
             print(f"[NV Broadcast] Mic power save toggle failed: {e}", flush=True)
 
     def start(self):
+        if IS_MACOS and self._capture_pipeline is None and self._pipeline is None:
+            if not self.microphone_reselection_required:
+                self.build()
+            if self._capture_pipeline is None:
+                return
         self.microphone_reselection_required = self.uses_pulse_transport and self._mic_device.isdigit()
         if self.microphone_reselection_required:
             print("[NV Broadcast] Select the microphone again to replace its saved Pulse ID", flush=True)

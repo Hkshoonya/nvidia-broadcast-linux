@@ -3510,8 +3510,8 @@ class NVBroadcastApp(Adw.Application):
     def set_voice_fx_enabled(self, enabled: bool):
         pipeline = self._apply_voice_fx_settings_from_config()
         pipeline.voice_fx.enabled = enabled
-        self._refresh_audio_pipeline()
         self.config.audio.voice_fx_enabled = enabled
+        self._refresh_audio_pipeline()
         save_config(self.config)
 
     def set_voice_fx_use_gpu(self, enabled: bool):
