@@ -202,14 +202,25 @@ Source runtime isolation and cuDNN sub-library compatibility.
 
 ### SujalMeghwal ([@SujalMeghwal](https://github.com/SujalMeghwal))
 
-**Areas:** Runtime reliability.
+**Areas:** Runtime reliability; Camera recovery; Audio diagnostics.
 
-Atomic settings saves and backup recovery.
+Settings recovery, clean shutdown, camera retry, effect/FPS reporting and microphone diagnostics.
 
 - Reproduced settings loss from an interrupted save and from two threads
   saving at once, then kept `config.toml` in place during saves and restored
   settings from the backup when the main file was missing
   ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256)).
+- Added clean `SIGTERM` and `SIGINT` shutdown handling
+  ([#257](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/257)).
+- Retried a busy camera in the same mode and tolerated a bounded number of
+  malformed JPEG frames during startup
+  ([#258](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/258)).
+- Reported video effects failures after startup and restored the status after
+  processing resumed ([#259](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/259)).
+- Counted GPU-path output frames and cleared stale FPS readings
+  ([#260](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/260)).
+- Added diagnostics for an empty microphone level meter
+  ([#264](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/264)).
 
 ## Other Community Contributions
 
