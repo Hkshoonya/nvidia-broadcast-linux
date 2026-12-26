@@ -80,4 +80,3 @@ def describe_level(level_db: float | None, plug_state: str, silent_seconds: floa
     if level_db <= -59.5 and silent_seconds >= NO_SIGNAL_AFTER_S:
         return "No signal"
     return f"{level_db:.0f} dB"
-
