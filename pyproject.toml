@@ -88,11 +88,12 @@ cuda = [
 meeting = [
     'openai-whisper>=20231117; python_version < "3.14"',
 ]
+# Match the managed faster-whisper 1.2.1 wheel's auxiliary requirements.
 meeting-support = [
-    "ctranslate2",
-    "huggingface-hub",
+    "ctranslate2>=4.0,<5",
+    "huggingface-hub>=0.21",
     "httpx",
-    "tokenizers",
+    "tokenizers>=0.13,<1",
     "soundfile",
     "tqdm",
 ]

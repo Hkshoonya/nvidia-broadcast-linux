@@ -16,6 +16,7 @@ import importlib
 import importlib.util
 import os
 import re
+import shlex
 import subprocess
 import sys
 import threading
@@ -25,7 +26,7 @@ from pathlib import Path
 import gi
 
 gi.require_version("GObject", "2.0")
-from gi.repository import GObject, GLib
+from gi.repository import GLib, GObject
 
 from nvbroadcast.core.platform import (
     IS_ARM64,
@@ -35,8 +36,8 @@ from nvbroadcast.core.platform import (
     has_tensorrt_runtime,
     preload_nvidia_runtime_libs,
     running_in_flatpak,
-    supports_openai_whisper_python,
     supports_linux_gpu_stack,
+    supports_openai_whisper_python,
     supports_tensorrt_python,
     tensorrt_inference_probe_result,
     tensorrt_python_unsupported_reason,
@@ -44,10 +45,10 @@ from nvbroadcast.core.platform import (
 from nvbroadcast.runtime.probe import clear_runtime_probe_cache
 from nvbroadcast.runtime.variants import (
     FASTER_WHISPER_REQUIREMENT,
+    FASTER_WHISPER_SUPPORT_REQUIREMENTS,
     RuntimeVariant,
     detect_runtime_variant,
 )
-
 
 CUDA_RUNTIME_PACKAGES = [
     "cupy-cuda12x>=14.1.1,<15",
@@ -340,16 +341,7 @@ PACKAGE_SPECS = {
         # resolved instead of being skipped by a broad --no-deps install.
         "install_steps": [
             ["install", "--no-deps", FASTER_WHISPER_REQUIREMENT],
-            [
-                "install",
-                "ctranslate2",
-                "huggingface-hub",
-                "httpx",
-                "tokenizers",
-                "soundfile",
-                "av",
-                "tqdm",
-            ],
+            ["install", *FASTER_WHISPER_SUPPORT_REQUIREMENTS],
         ],
         "supported": lambda: True,
         "check": _has_whisper,
@@ -357,7 +349,7 @@ PACKAGE_SPECS = {
         "help": (
             "Retry later with: .venv/bin/pip install --no-deps "
             f"{FASTER_WHISPER_REQUIREMENT} && "
-            ".venv/bin/pip install ctranslate2 huggingface-hub httpx tokenizers soundfile av tqdm"
+            + shlex.join((".venv/bin/pip", "install", *FASTER_WHISPER_SUPPORT_REQUIREMENTS))
         ),
     },
 }

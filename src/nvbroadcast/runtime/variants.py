@@ -13,6 +13,16 @@ from typing import Iterable, Mapping
 
 FASTER_WHISPER_VERSION = "1.2.1"
 FASTER_WHISPER_REQUIREMENT = f"faster-whisper=={FASTER_WHISPER_VERSION}"
+# These dependencies are resolved separately to retain the selected ONNX Runtime.
+FASTER_WHISPER_SUPPORT_REQUIREMENTS = (
+    "ctranslate2>=4.0,<5",
+    "huggingface-hub>=0.21",
+    "httpx",
+    "tokenizers>=0.13,<1",
+    "soundfile",
+    "av>=16,<17",
+    "tqdm",
+)
 
 
 def canonical_distribution_paths(paths: Iterable[str]) -> list[str]:
