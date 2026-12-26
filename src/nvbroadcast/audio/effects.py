@@ -134,12 +134,13 @@ class AudioEffects:
         if not self._enabled or not self._initialized:
             return audio_data
 
+        intensity = self._intensity
         # DeepFilterNet engine — demote to RNNoise once on any failure so
         # a broken model can never mute or stutter the mic.
         if self.active_engine == "deepfilter":
             try:
                 return self._dfn.process_chunk(audio_data, sample_rate,
-                                               intensity=self._intensity)
+                                               intensity=intensity)
             except Exception as e:
                 self._dfn_demoted = True
                 print(f"[NV Broadcast] DeepFilterNet demoted to RNNoise: {e}",
@@ -168,8 +169,8 @@ class AudioEffects:
                 denoised = denoised_int16.astype(np.float32) / 32767.0
 
                 # Blend based on intensity (1.0 = full denoise, 0.0 = no effect)
-                if self._intensity < 1.0:
-                    denoised = self._intensity * denoised + (1 - self._intensity) * frame
+                if intensity < 1.0:
+                    denoised = intensity * denoised + (1 - intensity) * frame
 
                 output[i:i + fs] = denoised
 

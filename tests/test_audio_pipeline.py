@@ -1,6 +1,8 @@
-import unittest
 import os
+import socket
+import struct
 import threading
+import unittest
 from unittest import mock
 
 import gi
@@ -144,6 +146,76 @@ class AudioPipelineLifecycleTests(unittest.TestCase):
 
         create_virtual_mic.assert_not_called()
         self.assertTrue(pipeline._running)
+
+    def test_restart_helper_keeps_virtual_mic_connected(self):
+        pipeline = AudioPipeline(use_helper_process=True)
+        pipeline._uses_loopback_virtual_mic = True
+        pipeline._virtual_mic_backend = "pulse"
+        pipeline._running = True
+
+        with mock.patch.object(pipeline, "_stop_helper_process") as stop_helper, \
+             mock.patch.object(pipeline, "_start_helper_process", return_value=True) as start_helper, \
+             mock.patch("nvbroadcast.audio.pipeline.destroy_virtual_mic") as destroy_virtual_mic:
+            pipeline.restart_helper()
+
+        stop_helper.assert_called_once_with()
+        start_helper.assert_called_once_with()
+        destroy_virtual_mic.assert_not_called()
+        self.assertTrue(pipeline._running)
+
+    def test_restart_helper_rechecks_parent_owned_pw_loopback(self):
+        pipeline = AudioPipeline(use_helper_process=True)
+        pipeline._uses_loopback_virtual_mic = True
+        pipeline._virtual_mic_backend = "pw-loopback"
+        pipeline._running = True
+
+        with mock.patch.object(pipeline, "_stop_helper_process") as stop_helper, \
+             mock.patch.object(pipeline, "_start_helper_process", return_value=True) as start_helper, \
+             mock.patch("nvbroadcast.audio.pipeline.create_virtual_mic", return_value=True) as create_virtual_mic, \
+             mock.patch("nvbroadcast.audio.pipeline.destroy_virtual_mic") as destroy_virtual_mic:
+            pipeline.apply_live_noise_intensity()
+
+        stop_helper.assert_called_once_with()
+        create_virtual_mic.assert_called_once_with()
+        start_helper.assert_called_once_with()
+        destroy_virtual_mic.assert_not_called()
+        self.assertTrue(pipeline._running)
+
+    def test_failed_helper_restart_releases_virtual_mic(self):
+        pipeline = AudioPipeline(use_helper_process=True)
+        pipeline._uses_loopback_virtual_mic = True
+        pipeline._virtual_mic_backend = "pulse"
+        pipeline._running = True
+
+        with mock.patch.object(pipeline, "_stop_helper_process"), \
+             mock.patch.object(pipeline, "_start_helper_process", return_value=False), \
+             mock.patch("nvbroadcast.audio.pipeline.destroy_virtual_mic") as destroy_virtual_mic:
+            pipeline.restart_helper()
+
+        destroy_virtual_mic.assert_called_once_with()
+        self.assertFalse(pipeline._running)
+
+    def test_noise_intensity_control_keeps_helper_until_channel_fails(self):
+        pipeline = AudioPipeline(use_helper_process=True)
+        pipeline._uses_loopback_virtual_mic = True
+        pipeline._virtual_mic_backend = "pulse"
+        pipeline._running = True
+        pipeline._helper_process = mock.Mock(poll=mock.Mock(return_value=None))
+        control, peer = socket.socketpair(type=socket.SOCK_DGRAM)
+
+        with control, peer, mock.patch.object(pipeline, "restart_helper") as restart:
+            pipeline._helper_intensity = control
+            pipeline.effects.intensity = 0.35
+            pipeline.apply_live_noise_intensity()
+            self.assertEqual(struct.unpack("!d", peer.recv(8, socket.MSG_DONTWAIT)), (0.35,))
+            restart.assert_not_called()
+
+            peer.close()
+            pipeline.apply_live_noise_intensity()
+            restart.assert_called_once_with()
+            pipeline._stop_helper_process()
+            self.assertIsNone(pipeline._helper_intensity)
+            self.assertEqual(control.fileno(), -1)
 
     @mock.patch("nvbroadcast.audio.pipeline.IS_LINUX", True)
     @mock.patch("nvbroadcast.audio.pipeline.has_virtual_mic_backend", return_value=True)

@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from nvbroadcast.app import NVBroadcastApp
+from nvbroadcast.core.config import AppConfig
 from nvbroadcast.ui.window import NVBroadcastWindow
 
 
@@ -53,6 +54,52 @@ class AppAudioPolicyTests(unittest.TestCase):
         self.assertEqual(fake._idle_strikes, 0)
         save_config.assert_called_once_with(fake.config)
         fake._restart_audio_pipeline_for_live_settings.assert_not_called()
+
+    @mock.patch("nvbroadcast.app.save_config")
+    @mock.patch("nvbroadcast.app.GLib.source_remove")
+    @mock.patch("nvbroadcast.app.GLib.timeout_add", side_effect=[10, 11, 12])
+    def test_noise_intensity_updates_helper_once_after_slider_settles(
+        self, timeout_add, source_remove, save_config
+    ):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        pipeline = app._audio_pipeline = mock.Mock(_running=True, uses_helper_process=True)
+
+        for value in (0.3, 0.5, 0.7):
+            app.set_noise_intensity(value)
+
+        self.assertEqual(app.config.audio.noise_intensity, 0.7)
+        self.assertEqual(pipeline.effects.intensity, 0.7)
+        save_config.assert_called_with(app.config)
+        self.assertEqual(source_remove.call_args_list, [mock.call(10), mock.call(11)])
+        self.assertEqual([call.args[0] for call in timeout_add.call_args_list], [400, 400, 400])
+        pipeline.apply_live_noise_intensity.assert_not_called()
+
+        self.assertFalse(timeout_add.call_args.args[1]())
+
+        pipeline.apply_live_noise_intensity.assert_called_once_with()
+        pipeline.restart_helper.assert_not_called()
+        self.assertEqual(app._noise_intensity_restart_source_id, 0)
+        self.assertEqual(source_remove.call_count, 2)
+
+    @mock.patch("nvbroadcast.app.save_config")
+    @mock.patch("nvbroadcast.app.GLib.source_remove")
+    @mock.patch("nvbroadcast.app.GLib.timeout_add", return_value=10)
+    def test_immediate_helper_refresh_absorbs_pending_noise_intensity(
+        self, _timeout_add, source_remove, _save_config
+    ):
+        app = NVBroadcastApp.__new__(NVBroadcastApp)
+        app.config = AppConfig()
+        pipeline = app._audio_pipeline = mock.Mock(_running=True, uses_helper_process=True)
+        app.set_noise_intensity(0.6)
+
+        app.set_noise_engine("rnnoise")
+
+        source_remove.assert_called_once_with(10)
+        pipeline.restart_helper.assert_called_once_with()
+        self.assertEqual(app._noise_intensity_restart_source_id, 0)
+        self.assertEqual(pipeline.effects.intensity, 0.6)
+        self.assertEqual(pipeline.effects.engine, "rnnoise")
 
     def test_transcriber_preload_waits_while_streaming(self):
         fake = SimpleNamespace(
