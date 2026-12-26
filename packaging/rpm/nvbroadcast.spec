@@ -1,5 +1,5 @@
 Name:           nvbroadcast
-Version:        1.5.5
+Version:        1.5.6
 Release:        1%{?dist}
 Summary:        NV Broadcast - Unofficial NVIDIA Broadcast for Linux
 License:        GPL-3.0-or-later
@@ -175,6 +175,12 @@ fi
 %doc README.md CONTRIBUTORS.md
 
 %changelog
+* Sat Dec 26 2026 doczeus <harshit@kshoonya.com> - 1.5.6-1
+- Pipeline supported CUDA replacement while preserving frame timing.
+- Recover cameras, settings, effect status, and clean shutdown paths.
+- Improve virtual microphone, selected-input, and Meeting reliability.
+- Harden native upgrades and managed CUDA dependency ownership.
+
 * Tue Nov 03 2026 doczeus <harshit@kshoonya.com> - 1.5.5-1
 - Keep provider checks off the desktop thread and cancel owned probes on quit.
 - Contain optional face-model initialization failures and expose tracking status.

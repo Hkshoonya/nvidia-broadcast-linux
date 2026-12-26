@@ -27,7 +27,7 @@ class PackagingMetadataTests(unittest.TestCase):
         return "\n".join(line[2:] if line.startswith("  ") else line for line in lines)
 
     def test_release_version_metadata_is_current(self):
-        current = "1.5.5"
+        current = "1.5.6"
         pyproject = (REPO_ROOT / "pyproject.toml").read_text()
         package_init = (REPO_ROOT / "src" / "nvbroadcast" / "__init__.py").read_text()
         readme = (REPO_ROOT / "README.md").read_text()
@@ -44,7 +44,10 @@ class PackagingMetadataTests(unittest.TestCase):
         self.assertIn(f"version: '{current}'", snapcraft)
         self.assertIn("title: NV Broadcast", snapcraft)
         self.assertIn(f"Version:        {current}", rpm_spec)
-        self.assertIn(f'<release version="{current}" date="2026-11-03">', metainfo)
+        self.assertIn(
+            f'<release version="{current}" date="2026-12-26" type="development">',
+            metainfo,
+        )
         self.assertIn(f"## v{current}", changelog)
         self.assertIn("See [CHANGELOG.md](./CHANGELOG.md)", readme)
         # Website native downloads are updated after release publication;
@@ -1202,7 +1205,7 @@ yum() { repo_install "$@"; }
         self.assertNotIn("onnxruntime", base_dependencies)
         self.assertIn("cpu = [", pyproject)
         self.assertIn('"cupy-cuda12x>=14.1.1,<15"', pyproject)
-        self.assertIn('"cupy-cuda12x>=14.1.1,<15"', snapcraft)
+        self.assertIn('"cupy-cuda12x==14.2.0"', snapcraft)
         self.assertIn('export CUDA_PATH="$CUDA_RUNTIME"', snapcraft)
         self.assertIn('"onnxruntime-gpu==1.24.4"', pyproject)
         self.assertIn('"nvidia-nvimgcodec-cu12"', pyproject)
@@ -1710,6 +1713,9 @@ yum() { repo_install "$@"; }
         )[0]
         self.assertNotIn("onnxruntime", python_packages)
         self.assertNotIn("faster-whisper", python_packages)
+        self.assertIn("- ctranslate2>=4.0,<5\n", python_packages)
+        self.assertIn("- huggingface-hub>=0.21\n", python_packages)
+        self.assertIn("- tokenizers>=0.13,<1\n", python_packages)
         self.assertIn("Installing sole amd64 CUDA runtime owner", snapcraft)
         self.assertIn("Installing sole arm64 CPU runtime owner", snapcraft)
         self.assertIn("arm64 Snap build stays portable and CPU-safe", snapcraft)
@@ -1993,7 +1999,9 @@ esac
         metadata = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text())
         installer = (REPO_ROOT / "scripts" / "install_runtime_variant.py").read_text()
         support = metadata["project"]["optional-dependencies"]["meeting-support"]
-        self.assertIn("ctranslate2", support)
+        self.assertIn("ctranslate2>=4.0,<5", support)
+        self.assertIn("huggingface-hub>=0.21", support)
+        self.assertIn("tokenizers>=0.13,<1", support)
         self.assertIn("httpx", support)
         self.assertNotIn("faster-whisper", support)
         self.assertFalse(any(item.startswith("openai-whisper") for item in support))

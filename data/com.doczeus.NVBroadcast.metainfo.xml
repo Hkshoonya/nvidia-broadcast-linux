@@ -62,6 +62,18 @@
   <content_rating type="oars-1.1" />
 
   <releases>
+    <release version="1.5.6" date="2026-12-26" type="development">
+      <description>
+        <p>Reliability, diagnostics, and smoother video candidate</p>
+        <ul>
+          <li>Smooth supported CUDA background replacement while preserving frame timing</li>
+          <li>Report effect failures and GPU-path FPS and recover busy cameras</li>
+          <li>Preserve settings and explain unavailable or silent microphones</li>
+          <li>Improve virtual microphone and Meeting audio reliability</li>
+          <li>Restore failed native upgrades and verify managed CUDA ownership</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.5.5" date="2026-11-03">
       <description>
         <p>Responsive startup and face-effect recovery</p>

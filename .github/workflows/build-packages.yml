@@ -331,7 +331,8 @@ jobs:
         run: |
           mkdir -p dist/macos-runtime
           if [[ -f /var/log/install.log ]]; then
-            sudo /usr/bin/tail -n 1000 /var/log/install.log > dist/macos-runtime/system-install.log
+            sudo /usr/bin/tail -n 1000 /var/log/install.log |
+              /usr/bin/tee dist/macos-runtime/system-install.log >/dev/null
           fi
 
       - name: Upload installed-runtime qualification
