@@ -132,9 +132,10 @@ CONTRIBUTORS: tuple[Contributor, ...] = (
     ),
     Contributor(
         "SujalMeghwal", "SujalMeghwal", tier=ContributionTier.CONTRIBUTOR,
-        areas=("Runtime reliability",),
-        summary="Atomic settings saves, backup recovery and effects failure reporting.",
-        evidence=_pull_requests(256, 259),
+        areas=("Runtime reliability", "Camera recovery", "Audio diagnostics"),
+        summary=("Settings recovery, clean shutdown, camera retry, effect/FPS "
+                 "reporting and microphone diagnostics."),
+        evidence=_pull_requests(256, 257, 258, 259, 260, 264),
     ),
 )
 
