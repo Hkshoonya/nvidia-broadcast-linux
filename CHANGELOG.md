@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- **Keep dependency security checks blocking while a Pillow fix is pending.**
+  Limit the temporary Pillow 13.0.0 advisory exception to the unreachable
+  `ImageMath` operation, the exact published identifiers, and January 9, 2027.
+  Any other advisory still fails CI, and the tracked 13.1.0 upgrade removes
+  the exception after upstream publishes patched wheels
+  ([#266](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/266)).
 - **Improve Linux virtual microphone playback.** Shorten the playback queue,
   retire stalled writers during shutdown, and show readable PulseAudio device
   names. After a recoverable audio-server restart, recreate the virtual

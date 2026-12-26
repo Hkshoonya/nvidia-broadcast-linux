@@ -1020,7 +1020,7 @@ yum() { repo_install "$@"; }
         self.assertIn("pull_request:", workflow)
         self.assertIn("permissions:\n  contents: read", workflow)
         self.assertIn("persist-credentials: false", workflow)
-        self.assertIn("pip_audit . --skip-editable", workflow)
+        self.assertIn("scripts/run_pip_audit.py . --skip-editable", workflow)
         self.assertIn("bandit -q -r src -ll", workflow)
         self.assertIn("--ignore=tests/test_integration.py", workflow)
         self.assertIn("scripts/release_smoke.py", workflow)
@@ -1107,10 +1107,10 @@ yum() { repo_install "$@"; }
         self.assertIn("python -m pip check", workflow)
         self.assertIn('"pip-audit>=2.9" "bandit>=1.8"', linux_test_job)
         self.assertIn(
-            "python -m pip_audit . --skip-editable --progress-spinner off",
+            "python scripts/run_pip_audit.py . --skip-editable --progress-spinner off",
             linux_test_job,
         )
-        self.assertNotIn("python -m pip_audit --skip-editable", linux_test_job)
+        self.assertNotIn("python scripts/run_pip_audit.py --skip-editable", linux_test_job)
         self.assertIn("python -m bandit -q -r src -ll", linux_test_job)
         self.assertIn("Install Linux desktop test dependencies", linux_test_job)
         self.assertIn("gir1.2-gstreamer-1.0", linux_test_job)
@@ -1156,7 +1156,7 @@ yum() { repo_install "$@"; }
 
         self.assertIn('python3 -m pip install ".[dev,cpu]"', macos_job)
         self.assertIn("python3 -m pip check", macos_job)
-        self.assertIn("python3 -m pip_audit --skip-editable", macos_job)
+        self.assertIn("python3 scripts/run_pip_audit.py --skip-editable", macos_job)
         self.assertNotIn("--dry-run", macos_job)
         self.assertIn("macos-15", macos_job)
         self.assertNotIn("macos-15-intel", macos_job)

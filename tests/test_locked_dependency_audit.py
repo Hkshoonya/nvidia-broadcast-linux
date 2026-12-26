@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 import tempfile
 import unittest
@@ -65,6 +66,11 @@ class LockedDependencyAuditTests(unittest.TestCase):
         path = self.root / name
         path.write_text(path.read_text() + text)
 
+    def set_locked_pillow_version(self, version):
+        for name in audit.REQUIRED_LOCKS:
+            path = self.root / name
+            path.write_text(path.read_text().replace("12.3.0", version))
+
     def test_all_active_pin_sources_are_captured_and_duplicates_coalesce(self):
         self.write("packaging/native-runtime/qualification/old-inputs.json", '{"name":"old","version":"1.0"}')
         self.write("packaging/native-runtime/qualification/pylock.old.toml", 'invalid history')
@@ -120,6 +126,70 @@ class LockedDependencyAuditTests(unittest.TestCase):
         mixed = audit.check_release({"name": "pillow", "version": "12.3.0"},
             safe_release("pillow", "12.3.0", [withdrawn, self.advisory]))
         self.assertEqual(mixed["status"], "vulnerable")
+
+    def test_exact_advisory_exception_is_recorded_and_expires(self):
+        self.set_locked_pillow_version("13.0.0")
+        advisory = {
+            "id": "GHSA-rr9w-vmjp-9cg9",
+            "aliases": ["CVE-2026-137940"],
+            "fixed_in": [],
+            "withdrawn": None,
+            "link": "https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9",
+        }
+        def fetch(name, version):
+            return safe_release(
+                name, version, [advisory] if name == "pillow" else []
+            )
+        before = audit.audit_inventory(
+            audit.collect_pins(self.root),
+            fetch=fetch,
+            now=datetime(2026, 12, 26, tzinfo=timezone.utc),
+        )
+        self.assertEqual(before["status"], "pass")
+        self.assertEqual(before["counts"]["accepted"], 1)
+        pillow = next(r for r in before["results"] if r["name"] == "pillow")
+        self.assertEqual(pillow["active_advisories"], [])
+        self.assertEqual(
+            pillow["accepted_advisories"][0]["exception"]["version"],
+            "13.0.0",
+        )
+
+        after = audit.audit_inventory(
+            audit.collect_pins(self.root),
+            fetch=fetch,
+            now=datetime(2027, 1, 9, tzinfo=timezone.utc),
+        )
+        self.assertEqual(after["status"], "fail")
+        self.assertEqual(after["counts"]["vulnerable"], 1)
+        self.assertEqual(after["counts"]["accepted"], 0)
+
+    def test_exception_rejects_missing_identifier_and_additional_advisory(self):
+        self.set_locked_pillow_version("13.0.0")
+        incomplete = {
+            "id": "GHSA-rr9w-vmjp-9cg9",
+            "aliases": [],
+            "fixed_in": [],
+            "withdrawn": None,
+            "link": "https://osv.dev/vulnerability/GHSA-rr9w-vmjp-9cg9",
+        }
+        other = {**self.advisory, "id": "GHSA-other", "aliases": []}
+        now = datetime(2026, 12, 26, tzinfo=timezone.utc)
+        for advisories in ([incomplete], [
+            {**incomplete, "aliases": ["CVE-2026-137940"]}, other
+        ]):
+            with self.subTest(advisories=advisories):
+                def fetch(name, version, current=advisories):
+                    return safe_release(
+                        name, version, current if name == "pillow" else []
+                    )
+
+                report = audit.audit_inventory(
+                    audit.collect_pins(self.root),
+                    fetch=fetch,
+                    now=now,
+                )
+                self.assertEqual(report["status"], "fail")
+                self.assertEqual(report["counts"]["vulnerable"], 1)
 
     def test_unknown_version_and_network_failure_are_audit_failures(self):
         for error in (urllib.error.HTTPError("https://pypi.org/", 404, "Not Found", {}, None),
