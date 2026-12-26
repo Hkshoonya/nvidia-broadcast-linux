@@ -83,6 +83,7 @@ class FusedOverlayFallbackTests(unittest.TestCase):
                        {"np": np, "cv2": cv2,
                         "_get_fused_kernel": lambda: kernel if self.kernel_available else None})
         effects = cls()
+        effects._inline_gpu_run_options = SimpleNamespace(terminate=False)
         effects._gpu_cache_lock = threading.RLock()
         effects._state_lock = threading.RLock()
         effects._gpu_index = 1

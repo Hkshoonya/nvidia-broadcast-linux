@@ -25,6 +25,7 @@ if _platform.system() != "Darwin":
     os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
 
 import threading
+from concurrent.futures import CancelledError
 from pathlib import Path
 
 import numpy as np
@@ -1146,7 +1147,7 @@ class _RVMBackend:
         src = cp.ascontiguousarray(rgb.transpose(2, 0, 1))[cp.newaxis]
         return cp.ascontiguousarray(src * (1.0 / 255.0))
 
-    def _seed_iobinding(self, src_gpu, infer_w: int, infer_h: int):
+    def _seed_iobinding(self, src_gpu, infer_w: int, infer_h: int, run_options=None):
         """Warm-up run that seeds device-resident recurrent state.
 
         Runs the plain numpy path once with zero (1,1,1,1) states (RVM
@@ -1165,7 +1166,7 @@ class _RVMBackend:
             'r4i': np.zeros((1, 1, 1, 1), dtype=np.float32),
             'downsample_ratio': self._downsample_ratio,
         }
-        outputs = self.session.run(None, inputs)
+        outputs = self.session.run(None, inputs, run_options)
         self._r_gpu_in = [cp.asarray(outputs[i]) for i in (2, 3, 4, 5)]
         self._r_gpu_out = [cp.empty_like(x) for x in self._r_gpu_in]
         self._fgr_gpu = cp.empty((1, 3, infer_h, infer_w), dtype=cp.float32)
@@ -1175,7 +1176,7 @@ class _RVMBackend:
         self._state_input_shape = (infer_w, infer_h)
         return outputs[1][0, 0]
 
-    def infer_gpu(self, frame_gpu, width: int, height: int):
+    def infer_gpu(self, frame_gpu, width: int, height: int, run_options=None):
         """Device-resident inference via IOBinding; returns a cupy alpha.
 
         Returns None when ineligible (TRT requested, non-CUDA session) so the
@@ -1204,7 +1205,7 @@ class _RVMBackend:
 
         if not self._iob_active or self._iob_shape != (infer_w, infer_h):
             alpha_small = cp.asarray(
-                self._seed_iobinding(src_gpu, infer_w, infer_h))
+                self._seed_iobinding(src_gpu, infer_w, infer_h, run_options))
         else:
             io = self.session.io_binding()
             io.bind_input(
@@ -1236,7 +1237,7 @@ class _RVMBackend:
             # a blank frame emits a flat ~0.96 alpha — a one-frame "blur
             # off" flash on the vcam.
             cp.cuda.get_current_stream().synchronize()
-            self.session.run_with_iobinding(io)
+            self.session.run_with_iobinding(io, run_options)
             # Same stream mismatch on the way out; fence before cupy (null
             # stream) reads the bound buffers.
             io.synchronize_outputs()
@@ -1783,6 +1784,9 @@ class VideoEffects:
         self._gpu_index = gpu_index
         self._initialized = False
         self._lock = threading.RLock()
+        # Only the capture thread's inline GPU inference uses these options.
+        # Quit can request termination without acquiring the model lock.
+        self._inline_gpu_run_options = ort.RunOptions()
         # Inference may run asynchronously with composition. Only device/cache
         # publication shares this lock; order is _lock -> this -> _state_lock.
         self._gpu_cache_lock = threading.RLock()
@@ -3635,9 +3639,16 @@ class VideoEffects:
             print(f"[NV Broadcast] GPU composite failed: {e}", flush=True)
             return None
 
+    def cancel_inline_gpu_inference(self) -> None:
+        """Request termination of a device-resident ORT run at final Quit."""
+        self._inline_gpu_run_options.terminate = True
+
     def process_frame_gpu(self, fg_gpu, width: int, height: int,
                           mirror: bool = False):
         """Device-resident inline inference + composite (blur mode)."""
+        run_options = self._inline_gpu_run_options
+        if run_options.terminate:
+            raise CancelledError
         self.last_output_mirrored = False
         self.last_output_face_overlay = (False, False)
         if not self.gpu_output_eligible():
@@ -3654,6 +3665,8 @@ class VideoEffects:
         if run_inference:
             fresh = self._run_inference(None, width, height, matte_version,
                                         frame_gpu=fg_gpu)
+            if run_options.terminate:
+                raise CancelledError
             if fresh is not None:
                 if self._commit_alpha(fresh, matte_version):
                     alpha = fresh
@@ -3661,6 +3674,8 @@ class VideoEffects:
                     alpha, matte_version = self._matte_snapshot()
             else:
                 alpha, matte_version = self._matte_snapshot()
+        if run_options.terminate:
+            raise CancelledError
         if alpha is None or alpha.shape[0] != height or alpha.shape[1] != width:
             return None
         cp = self._cupy
@@ -3686,6 +3701,7 @@ class VideoEffects:
         uploaded BGRA frame; ``frame`` may then be None, which disables
         the CPU fallbacks (the caller handles fallback itself).
         """
+        run_options = self._inline_gpu_run_options if frame_gpu is not None else None
         with self._lock:
             if self._engine_reload_in_progress:
                 return None
@@ -3696,6 +3712,8 @@ class VideoEffects:
         try:
             with self._lock:
                 if self._engine_reload_in_progress:
+                    return None
+                if run_options is not None and run_options.terminate:
                     return None
                 backend = self._backend
                 if backend is None:
@@ -3708,12 +3726,14 @@ class VideoEffects:
                             backend._cupy = cp
                             fg_gpu = (frame_gpu if frame_gpu is not None
                                       else cp.asarray(frame))
-                            alpha = backend.infer_gpu(fg_gpu, width, height)
+                            alpha = backend.infer_gpu(fg_gpu, width, height, run_options)
                             if alpha is not None and frame is not None \
                                     and frame_gpu is None:
                                 # Let the fused compositor reuse this upload.
                                 self._pending_frame_gpu = (frame, fg_gpu)
                     except Exception as e:
+                        if run_options is not None and run_options.terminate:
+                            return None
                         if hasattr(backend, "_invalidate_iobinding"):
                             backend._invalidate_iobinding()
                         is_cuda_error = getattr(
@@ -3737,6 +3757,8 @@ class VideoEffects:
                             print(f"[NV Broadcast] GPU-resident inference failed, "
                                   f"using standard path: {e}", flush=True)
                         alpha = None
+                if run_options is not None and run_options.terminate:
+                    return None
                 if alpha is None:
                     if frame is None:
                         return None
