@@ -2,77 +2,89 @@
 
 ## Unreleased
 
-- **Keep dependency security checks blocking while a Pillow fix is pending.**
-  Limit the temporary Pillow 13.0.0 advisory exception to the unreachable
-  `ImageMath` operation, the exact published identifiers, and January 9, 2027.
-  Any other advisory still fails CI, and the tracked 13.1.0 upgrade removes
-  the exception after upstream publishes patched wheels
-  ([#266](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/266)).
-- **Improve Linux virtual microphone playback.** Shorten the playback queue,
-  retire stalled writers during shutdown, and show readable PulseAudio device
-  names. After a recoverable audio-server restart, recreate the virtual
-  microphone and wait for the selected input. Flatpak explains when restoring
-  audio requires fully quitting and reopening Broadcast.
+Changes accepted after the v1.5.6 release freeze will be recorded here.
+
+## v1.5.6 - Reliability, Diagnostics, and Smoother Video
+
+**Release candidate prepared December 26, 2026.** The exact package and Store
+qualification is tracked in
+[#245](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/245).
+[v1.5.5](https://github.com/Hkshoonya/nvidia-broadcast-linux/releases/tag/v1.5.5)
+remains the public release until those checks and candidate observation finish.
+
+- **Smooth supported CUDA background replacement.** DocZeus and supported
+  CUDA replace modes overlap ordered inference and matte work with compositing,
+  while preserving each frame's pixels, capture timestamp, recording event and
+  capture generation. Stale or incomplete delayed output is dropped, worker
+  retirement stays nonblocking, and CPU and TensorRT modes remain serial. Set
+  `NVBROADCAST_PIPELINED_INFERENCE=0` to retain the serial CUDA path
+  ([#220](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/220)).
+- **Make live video state truthful and recoverable.** Report effect failures
+  and later recovery, count GPU-path output FPS without retaining stale values,
+  cancel inline GPU inference during Quit, retry a busy camera in the same
+  mode, and tolerate a bounded number of malformed startup JPEG frames. Valid
+  cameras from partial V4L2 listings remain visible, Pause View keeps recording
+  its displayed frame, and live background and Eye Contact handoffs use current
+  frame state
+  ([#228](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/228),
+  [#236](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/236),
+  [#237](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/237),
+  [#240](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/240),
+  [#252](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/252),
+  [#258](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/258),
+  [#259](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/259),
+  [#260](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/260)).
+- **Preserve settings and explain unavailable inputs.** Keep `config.toml` in
+  place until its replacement is ready, serialize saves, recover the newest
+  usable backup, retain an unplugged named Linux microphone until the user
+  chooses another source, and explain empty microphone meter states. SIGTERM
+  and SIGINT now follow the normal application shutdown path
+  ([#256](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/256),
+  [#257](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/257),
+  [#262](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/262),
+  [#264](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/264)).
+- **Improve microphone and Meeting reliability.** Bound virtual microphone
+  playback backlog, retire stalled writers, show readable PulseAudio names,
+  recover after supported server restarts, and explain when Flatpak needs a
+  full reopen. Noise-strength changes are coalesced without needlessly
+  replacing the virtual microphone. Meeting uses the selected microphone and
+  an independent recording clock, cancels cold model setup on Quit, and keeps
+  Faster Whisper support within its compatible dependency bounds
   ([#226](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/226),
   [#227](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/227),
   [#231](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/231),
   [#233](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/233),
-  [#238](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/238))
-- **Keep usable cameras visible and frozen video in recordings.** Keep valid
-  Linux camera entries when V4L2 lists them before failing to open its default
-  device. Active recordings continue to include the displayed frame while
-  Pause View is on.
-  ([#240](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/240),
-  [#228](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/228))
-- **Improve live background changes and Eye Contact.** When switching background
-  modes, let the old inference worker finish before starting inline inference.
-  Eye Contact uses the current frame's landmarks when ready and reports a
-  correction when it changes the output pixels.
-  ([#236](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/236),
-  [#237](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/237))
-- **Prepare and verify cuDNN libraries during setup.** Source and native CUDA
-  runtimes and AMD64 Snap builds prepare versioned cuDNN library names. Managed
-  setup checks that the wheel files match their recorded contents and rejects
-  conflicting ownership before activating the runtime. The manual CUDA setup
-  instructions use the verified installer.
-  ([#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222),
+  [#238](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/238),
+  [#246](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/246),
+  [#248](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/248),
+  [#253](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/253)).
+- **Harden CUDA and native runtime ownership.** Keep cuDNN sub-libraries in the
+  selected wheel, prepare and verify their versioned names, reject conflicting
+  ownership, report real CPU fallback, and allow opt-in CPU thread limits.
+  Failed DEB or RPM provisioning restores the previous private runtime
+  ([#217](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/217),
+  [#222](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/222),
+  [#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
   [#239](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/239),
   [#241](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/241),
-  [#242](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/242))
-- **Clarify CPU fallback and allow CPU thread tuning.** Background segmentation
-  reports when it is using CPU inference after a GPU fallback. Set
-  `NVBROADCAST_CPU_THREADS` to cap CPU video inference threads.
-  ([#243](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/243),
-  [#217](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/217))
-- **Recover from failed Linux runtime setup.** DEB and RPM upgrades restore a
-  previous runtime when new provisioning fails. Fedora source installation
-  shows the experimental Python 3.15 CPU setup guidance when it finds Python
-  3.15 but the supported interpreters lack desktop bindings.
-  ([#229](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/229),
-  [#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225))
-
-- **Smoother inline background replacement** - Inline-inference modes
-  (DocZeus, CUDA High Quality/Balanced, CUDA Fast replace) now overlap model
-  inference, matte refinement and the replacement matte of newer frames with
-  compositing an older one on dedicated worker threads, and replace-mode
-  fringe cleanup runs alongside the final matte. Every composite still uses
-  its own frame's matte and each stage keeps its history in frame order, so
-  rendered frames are unchanged; output trails capture by up to three frames.
-  Each delayed frame keeps its own capture timestamp and capture generation
-  for the virtual camera and recordings, frames from a replaced capture are
-  dropped, and the stage neither returns nor waits for a frame after its
-  500 ms age budget; final compositing runs outside that bound. An incomplete
-  delayed frame is rejected before its timestamp is used. If a stalled stage
-  job outlives the bounded drain at Start, Stop
-  or the switch to the async alpha worker, the matte reset and the async
-  worker wait for it, and every frame path skips inference meanwhile without
-  blocking the capture thread. Quit no longer waits for a stalled inference
-  job: the process exits without tearing down what the job still uses, and
-  the per-frame GPU eligibility check never waits for the inference lock, so
-  stopping capture cannot hang behind it.
-  Several full-frame matte steps also avoid redundant temporaries with
-  bit-identical arithmetic. Set `NVBROADCAST_PIPELINED_INFERENCE=0` to keep
-  the serial path.
+  [#242](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/242),
+  [#243](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/243)).
+- **Repair package and setup edge cases.** Create missing Debian module
+  configuration directories, support background browsing before GTK 4.10,
+  keep Fedora's experimental Python 3.15 guidance, and make the verified local
+  DEB upgrade path work without network access. The AMD64 Snap retains the
+  qualified CuPy 14.2 dependency profile
+  ([#225](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/225),
+  [#249](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/249),
+  [#250](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/250),
+  [#251](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/251),
+  [#261](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/261)).
+- **Keep dependency audits fail-closed.** Until Pillow publishes its tracked
+  patched release, the temporary exception is limited to the unreachable
+  `ImageMath` advisory, exact identifiers and a January 9, 2027 expiry. Every
+  other advisory still fails CI
+  ([#266](https://github.com/Hkshoonya/nvidia-broadcast-linux/issues/266),
+  [#267](https://github.com/Hkshoonya/nvidia-broadcast-linux/pull/267)).
 
 ## v1.5.5 - Responsive Startup and Face-Effect Recovery
 
