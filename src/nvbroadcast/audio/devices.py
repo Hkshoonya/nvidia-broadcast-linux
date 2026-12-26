@@ -136,6 +136,49 @@ def _pulse_source_labels() -> list[tuple[str, str]]:
     return entries
 
 
+def source_plug_state(source: str = "") -> str:
+    """Report whether a Pulse/PipeWire source's jack has something plugged in.
+
+    Returns "unplugged" when the source's active port reports "not
+    available" (an empty jack), "plugged" when it reports "available", and
+    "" when this cannot be known (macOS, a source without jack detection,
+    pactl missing). An empty `source` means the default source.
+    """
+    if IS_MACOS:
+        return ""
+    try:
+        if not source:
+            result = subprocess.run(
+                ["pactl", "get-default-source"],
+                capture_output=True, text=True, timeout=2,
+            )
+            source = result.stdout.strip()
+        if not source:
+            return ""
+        result = subprocess.run(
+            ["pactl", "--format=json", "list", "sources"],
+            capture_output=True, text=True, timeout=2, check=True,
+        )
+        sources = json.loads(result.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return ""
+    if not isinstance(sources, list):
+        return ""
+    for entry in sources:
+        if not isinstance(entry, dict) or entry.get("name") != source:
+            continue
+        active = entry.get("active_port")
+        for port in entry.get("ports") or []:
+            if isinstance(port, dict) and port.get("name") == active:
+                availability = port.get("availability")
+                if availability == "not available":
+                    return "unplugged"
+                if availability == "available":
+                    return "plugged"
+        return ""
+    return ""
+
+
 def default_speaker_device() -> str:
     """Return the current default speaker sink identifier, if available."""
     if IS_MACOS:
