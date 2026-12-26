@@ -101,7 +101,7 @@ jobs:
           audit_status=0
           .venv/bin/python scripts/audit_locked_dependencies.py \
             --output dist/locked-dependency-audit.json || audit_status=$?
-          .venv/bin/python -m pip_audit . --skip-editable --progress-spinner off || audit_status=$?
+          .venv/bin/python scripts/run_pip_audit.py . --skip-editable --progress-spinner off || audit_status=$?
           .venv/bin/python -m bandit -q -r src -ll || audit_status=$?
           exit "$audit_status"
 

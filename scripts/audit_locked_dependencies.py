@@ -25,6 +25,11 @@ from packaging.utils import canonicalize_name, parse_sdist_filename, parse_wheel
 from packaging.version import Version
 import yaml
 
+try:
+    from scripts.advisory_exceptions import matching_exception
+except ModuleNotFoundError:
+    from advisory_exceptions import matching_exception
+
 
 REQUIRED_LOCKS = (
     "packaging/macos-runtime-prototype/pylock.macos-arm64-cp313-cpu.toml",
@@ -253,9 +258,13 @@ def check_release(pin: dict, payload: dict) -> dict:
             "active_advisories": active, "withdrawn_advisories": [entry for entry in advisories if entry["withdrawn"] is not None]}
 
 
-def audit_inventory(inventory: dict, *, fetch=fetch_release) -> dict:
+def audit_inventory(inventory: dict, *, fetch=fetch_release, now=None) -> dict:
     if not inventory["pins"]:
         raise ValueError("Exact pin inventory is empty")
+    checked_at = now or datetime.now(timezone.utc)
+    if checked_at.tzinfo is None:
+        raise ValueError("Exact-pin audit time must include a timezone")
+    checked_at = checked_at.astimezone(timezone.utc)
     deadline = time.monotonic() + MAX_AUDIT_SECONDS
 
     def inspect(pin):
@@ -265,15 +274,32 @@ def audit_inventory(inventory: dict, *, fetch=fetch_release) -> dict:
             payload = fetch(pin["name"], pin["version"])
             if time.monotonic() >= deadline:
                 raise TimeoutError("Overall exact-pin audit deadline exceeded")
-            return check_release(pin, payload)
+            result = check_release(pin, payload)
+            active, accepted = [], []
+            for advisory in result["active_advisories"]:
+                identifiers = {advisory["id"], *advisory["aliases"]}
+                exception = matching_exception(
+                    pin["name"], pin["version"], identifiers, checked_at
+                )
+                if exception is None:
+                    active.append(advisory)
+                else:
+                    accepted.append(
+                        {**advisory, "exception": exception.evidence()}
+                    )
+            result["active_advisories"] = active
+            result["accepted_advisories"] = accepted
+            result["status"] = "vulnerable" if active else "pass"
+            return result
         except Exception as error:
             return {**pin, "status": "error", "query_url": release_url(pin["name"], pin["version"]),
                     "error": f"{type(error).__name__}: {str(error)[:400]}"}
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(pool.map(inspect, inventory["pins"]))
     counts = {status: sum(result["status"] == status for result in results) for status in ("pass", "vulnerable", "error")}
+    counts["accepted"] = sum(len(result.get("accepted_advisories", [])) for result in results)
     return {"schema_version": 1, "status": "pass" if counts["vulnerable"] == counts["error"] == 0 else "fail",
-            "checked_at_utc": datetime.now(timezone.utc).isoformat(), "api": "https://docs.pypi.org/api/json/",
+            "checked_at_utc": checked_at.isoformat(), "api": "https://docs.pypi.org/api/json/",
             "counts": counts, "input_sha256": inventory["input_sha256"], "results": results,
             "skipped_local_application": inventory["skipped_local_application"],
             "outside_pypi_scope": inventory["outside_pypi_scope"],
