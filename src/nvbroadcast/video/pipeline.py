@@ -2398,6 +2398,7 @@ class VideoPipeline:
         self._effect_ok_frames = 0
         skipped = self._effect_errors_unlogged
         self._effect_errors_unlogged = 0
+        self._effect_error_logged_at = None
         more = f" ({skipped} unreported failures)" if skipped else ""
         print(f"[NV Broadcast] Effects working again{more}", flush=True)
         callback = self._effect_error_callback

@@ -75,6 +75,30 @@ class EffectFailureReportingTests(unittest.TestCase):
         )
         self.assertFalse(pipeline._effect_failing)
 
+    def test_new_failure_streak_is_logged_immediately_after_recovery(self):
+        pipeline = self._pipeline()
+        clock = [100.0]
+        with mock.patch("builtins.print") as print_mock, mock.patch(
+            "nvbroadcast.video.pipeline.GLib.idle_add"
+        ), mock.patch(
+            "nvbroadcast.video.pipeline.time.monotonic",
+            side_effect=lambda: clock[0],
+        ):
+            pipeline._report_effect_error(RuntimeError("first failure"))
+            for _ in range(pipeline._EFFECT_RECOVERY_FRAMES):
+                pipeline._note_effect_result(True)
+            clock[0] += 1.0
+            pipeline._report_effect_error(RuntimeError("second failure"))
+
+        error_lines = [
+            str(call.args[0])
+            for call in print_mock.call_args_list
+            if "Effects error" in str(call.args[0])
+        ]
+        self.assertEqual(len(error_lines), 2)
+        self.assertIn("first failure", error_lines[0])
+        self.assertIn("second failure", error_lines[1])
+
     def test_success_without_failure_reports_nothing(self):
         pipeline = self._pipeline()
         with mock.patch(
