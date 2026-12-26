@@ -15,7 +15,6 @@ import subprocess
 import sys
 import threading
 import time
-from functools import partial
 from pathlib import Path
 
 import gi
@@ -39,8 +38,9 @@ from nvbroadcast.core.updates import (
     resolve_update_target,
     should_check_for_updates,
 )
-from nvbroadcast.video.pipeline import EffectFrame, VideoPipeline
+from nvbroadcast.video.pipeline import DelayedEffectOutput, EffectFrame, VideoPipeline
 from nvbroadcast.video.effects import VideoEffects
+from nvbroadcast.video.inference_stage import PipelinedInferenceStage
 from nvbroadcast.video.autoframe import AutoFrame
 from nvbroadcast.video.beautify import FaceBeautifier
 from nvbroadcast.video.virtual_camera import (
@@ -199,6 +199,15 @@ class NVBroadcastApp(Adw.Application):
             edge_config=self.config.video.edge,
             compositing=self.config.compositing,
         )
+        # Model inference -> alpha refinement -> replacement matte, each on
+        # its own worker, while the capture thread composites.
+        self._inference_stage = PipelinedInferenceStage(
+            self._infer_frame_alpha,
+            self._video_effects.finish_alpha,
+            self._video_effects.prepare_replace_matte,
+        )
+        self._inference_stage_owner = None
+        self._alpha_handoff_pending = False
         self._autoframe = AutoFrame(gpu_index=self.config.compute_gpu)
         self._beautifier = FaceBeautifier(
             compositing=self.config.compositing,
@@ -1252,7 +1261,7 @@ class NVBroadcastApp(Adw.Application):
         if self._video_pipeline:
             effects_fps = max(5, int(profile.get("effects_ratio", 1.0) * c.video.fps))
             self._video_pipeline.set_effects_fps(effects_fps)
-            self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
+            self._apply_alpha_worker_policy()
 
         if self._vcam_available:
             self._window.set_status(
@@ -1484,13 +1493,16 @@ class NVBroadcastApp(Adw.Application):
         )
 
         self._video_pipeline.set_effect_callback(
-            partial(self._process_frame, report_status=True))
+            self._process_effect_frame, delayed=True)
         self._video_pipeline.set_frame_tick_callback(self._perf_monitor.tick)
         self._video_pipeline.set_alpha_callback(self._update_alpha)
         self._video_pipeline.set_recording_error_callback(self._on_recording_error)
         self._video_pipeline.set_capture_error_callback(self._on_capture_error)
         self._video_pipeline.set_effect_error_callback(self._on_effect_error)
-        self._video_pipeline.set_alpha_worker_enabled(not self._inline_inference)
+        # A direct GPU frame may follow a mixed frame without rebuilding the
+        # capture. Retire queued mattes that the direct path cannot consume.
+        self._video_pipeline.set_inference_gate(self._retire_inference_stage)
+        self._apply_alpha_worker_policy()
         self._sync_gpu_frame_path(output_format)
         startup_trace.mark("gpu frame path ready")
         self._video_pipeline.set_preview_callback(
@@ -1498,16 +1510,10 @@ class NVBroadcastApp(Adw.Application):
         )
         self._video_pipeline.set_preview_enabled(self._window.get_visible())
 
-        # Reset all resolution-dependent state BEFORE new pipeline processes frames
-        self._video_effects.reset_cached_mattes()
-        if self._video_effects._backend:
-            self._video_effects._backend.reset_state()
-        self._beautifier._face_mask = None
-        self._beautifier._tone_mask = None
-        self._beautifier._vignette_cache = None
-        self._beautifier._face_bbox = None
-        self._beautifier._face_center = None
-        self._beautifier._prev_frame = None
+        # Reset all resolution-dependent state BEFORE new pipeline processes frames.
+        # If a stalled stage job outlives the drain, the reset waits for it;
+        # no frame is processed until the reset has run.
+        self._reset_inference_stage(then=self._reset_frame_state)
 
         # Start in effects mode if effects were previously enabled
         if self._any_video_effects_active():
@@ -1593,12 +1599,17 @@ class NVBroadcastApp(Adw.Application):
             else:
                 self._pipeline_teardown = pipeline
             self._video_pipeline = None
+        # Frames still in flight belong to the stopped capture.
+        self._reset_inference_stage()
         self._streaming = False
         self._eye_contact.reset_status()
         self._sync_tray_status("idle")
 
     def _update_alpha(self, frame_data: bytes, width: int, height: int) -> None:
         """Background thread — only updates the alpha mask."""
+        if not self._inference_stage_idle():
+            # Never infer alongside a pipelined stage job that is still running.
+            return
         self._video_effects.update_alpha(frame_data, width, height)
 
     def _gpu_frame_path_allowed(self, output_format: str | None = None) -> bool:
@@ -1654,14 +1665,142 @@ class NVBroadcastApp(Adw.Application):
             not face_fx
             and not self._autoframe.enabled
             and self._video_effects.enabled
-            and self._video_effects.gpu_output_eligible()
+            # Capture must reach the stage retirement gate before the GPU
+            # compositor takes the model lock.
+            and self._video_effects.can_route_gpu_output()
         )
         return gpu_pure, self._mirror, self._should_infer_inline()
 
+    def _pipelined_inference_enabled(self) -> bool:
+        """Whether inline inference may overlap with the previous composite."""
+        return (
+            # Not while a retiring async alpha worker still owns the matte.
+            self._should_infer_inline()
+            and self._video_effects.enabled
+            # A skip cadence reuses the previous committed matte; keep its
+            # serial ordering exact by not overlapping frames.
+            and getattr(self._video_effects, "_skip_interval", 1) <= 1
+            # The reviewed live path is CUDA inference. Keep CPU and TensorRT
+            # on their established serial paths until separately qualified.
+            and not getattr(self._video_effects, "_cpu_inference", False)
+            and not bool(self.config.use_tensorrt)
+            and os.getenv("NVBROADCAST_PIPELINED_INFERENCE", "1") != "0"
+        )
+
+    def _infer_frame_alpha(self, frame_data: bytes, width: int, height: int):
+        """First pipeline stage: model inference for one camera frame."""
+        import numpy as np
+
+        frame = np.frombuffer(frame_data, dtype=np.uint8).reshape(height, width, 4)
+        return self._video_effects.infer_alpha(frame, width, height)
+
+    def _reset_frame_state(self) -> None:
+        """Clear resolution- and history-dependent matte and face state."""
+        self._video_effects.reset_cached_mattes()
+        if self._video_effects._backend:
+            self._video_effects._backend.reset_state()
+        self._beautifier._face_mask = None
+        self._beautifier._tone_mask = None
+        self._beautifier._vignette_cache = None
+        self._beautifier._face_bbox = None
+        self._beautifier._face_center = None
+        self._beautifier._prev_frame = None
+
+    def _reset_inference_stage(self, then=None) -> bool:
+        """Discard in-flight frames and wait (bounded) for their stage jobs.
+
+        ``then`` runs once no stage job is running: immediately after a
+        successful drain, otherwise when the stalled job finishes. Returns
+        whether the stage is idle now.
+        """
+        stage = getattr(self, "_inference_stage", None)
+        if stage is None:
+            if then is not None:
+                then()
+            return True
+        if stage.active:
+            stage.drain()
+        if then is not None:
+            return stage.run_when_idle(then)
+        return stage.idle
+
+    def _inference_stage_idle(self) -> bool:
+        """Nonblocking: no pipelined stage job or deferred reset is running."""
+        stage = getattr(self, "_inference_stage", None)
+        return stage is None or stage.idle
+
+    def _retire_inference_stage(self) -> bool:
+        """Nonblocking for frame paths: discard queued frames, report idle."""
+        stage = getattr(self, "_inference_stage", None)
+        return stage is None or stage.retire()
+
+    def _process_effect_frame(self, frame_data: bytes, width: int, height: int,
+                              source=None) -> DelayedEffectOutput:
+        """Capture callback: overlap inference of this frame with older composites.
+
+        Inline inference keeps every composite paired with its own frame's
+        matte. Serially, inference + matte refinement + compositing must all
+        fit into one frame interval or capture drops frames. Pipelined, newer
+        frames run inference and matte refinement on the stage workers while
+        an older frame composites here: each rendered frame is unchanged but
+        arrives a few frames later, at the rate of the slowest stage.
+
+        The result carries the ``source`` of the frame whose pixels it holds,
+        so the video pipeline keeps that frame's timestamp and capture
+        generation. While the stage refills, no output is returned for the
+        slot rather than a repeated or unprocessed frame.
+        """
+        if not self._pipelined_inference_enabled():
+            if not self._retire_inference_stage():
+                # A stalled stage job still owns the matte state.
+                return DelayedEffectOutput(None, None)
+            return DelayedEffectOutput(
+                self._process_frame(
+                    frame_data, width, height, report_status=True),
+                source,
+            )
+
+        # A queued frame from a stopped/rebuilt capture must not lead this one.
+        owner = self._video_pipeline
+        if owner is not self._inference_stage_owner:
+            # Nonblocking: advance() skips until the discarded jobs finish.
+            self._retire_inference_stage()
+            self._inference_stage_owner = owner
+
+        stats = self._inference_stage.stats
+        started = time.perf_counter()
+        staged = self._inference_stage.advance(frame_data, width, height, source)
+        if stats.enabled:
+            stats.record("wait", time.perf_counter() - started)
+        if staged is None:
+            return DelayedEffectOutput(None, None)
+        composite_started = time.perf_counter()
+        output = self._process_frame(
+            staged.frame,
+            staged.width,
+            staged.height,
+            staged=staged,
+            report_status=True,
+        )
+        if stats.enabled:
+            stats.record("composite", time.perf_counter() - composite_started)
+        return DelayedEffectOutput(output, staged.source)
+
     def _process_frame(
-        self, frame_data: bytes, width: int, height: int, *, report_status: bool = False
+        self,
+        frame_data: bytes,
+        width: int,
+        height: int,
+        *,
+        staged=None,
+        report_status: bool = False,
     ) -> bytes | EffectFrame:
-        """Composite and apply active effects to the current frame."""
+        """Inline callback — processes EVERY frame with ALL effects.
+        Runs composite + face effects + mirror on the current frame.
+
+        ``staged`` carries this frame's alpha from the pipelined inference
+        stage; without it, inline inference runs here.
+        """
         import cv2
         import numpy as np
 
@@ -1726,7 +1865,12 @@ class NVBroadcastApp(Adw.Application):
             and self._video_effects.enabled
         )
         background_active = self._video_effects.enabled
-        if background_active:
+        if staged is not None:
+            result_frame = self._video_effects.composite_prepared(
+                staged.prepared, width, height, mirror=gpu_mirror,
+                frame=result_frame)
+            fused_enhance, fused_edge_darken = self._video_effects.last_output_face_overlay
+        elif background_active:
             if self._should_infer_inline():
                 result_frame = self._video_effects.process_frame_array(
                     result_frame, width, height, mirror=gpu_mirror)
@@ -1869,8 +2013,38 @@ class NVBroadcastApp(Adw.Application):
         if inline and pipeline is not None:
             pipeline.set_alpha_worker_enabled(False)
         self._inline_inference = inline
-        if not inline and pipeline is not None:
-            pipeline.set_alpha_worker_enabled(True)
+        if not inline:
+            # The async alpha worker takes over inference; never let it run
+            # alongside frames still in flight on the pipelined stages.
+            self._reset_inference_stage()
+        self._apply_alpha_worker_policy()
+
+    def _apply_alpha_worker_policy(self) -> None:
+        """The only place that enables the async alpha worker.
+
+        It runs only when inference is not inline and no pipelined stage job
+        is running. While a stalled job is still busy the worker stays off,
+        and the policy is applied again on the main loop once it finishes.
+        """
+        pipeline = self._video_pipeline
+        if self._inline_inference or self._inference_stage_idle():
+            if pipeline:
+                pipeline.set_alpha_worker_enabled(not self._inline_inference)
+            return
+        if pipeline:
+            pipeline.set_alpha_worker_enabled(False)
+        if getattr(self, "_alpha_handoff_pending", False):
+            return
+        self._alpha_handoff_pending = True
+        print("[NV Broadcast] inference stage still busy; "
+              "async alpha worker starts when it finishes", flush=True)
+        self._inference_stage.run_when_idle(
+            lambda: GLib.idle_add(self._finish_alpha_handoff))
+
+    def _finish_alpha_handoff(self) -> bool:
+        self._alpha_handoff_pending = False
+        self._apply_alpha_worker_policy()
+        return False
 
     def _update_pipeline_mode(self):
         if self._video_pipeline:
@@ -3745,7 +3919,13 @@ class NVBroadcastApp(Adw.Application):
         if self._speaker_monitor:
             self._speaker_monitor.stop()
         self._transcriber.cleanup()
-        self._video_effects.cleanup()
+        # Bound the wait for inference before returning from GTK.
+        # The stage defers effects cleanup until the worker releases them.
+        if not self._inference_stage.shutdown(then=self._video_effects.cleanup):
+            # Checked by main() once GTK returns, to exit without waiting.
+            self._inference_job_running_at_quit = True
+            print("[NV Broadcast] inference job still running at quit; "
+                  "exiting without waiting for it", flush=True)
         self._autoframe.cleanup()
         self._beautifier.cleanup()
         self._perf_monitor.stop()

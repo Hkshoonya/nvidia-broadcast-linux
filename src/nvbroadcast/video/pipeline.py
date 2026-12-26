@@ -15,6 +15,7 @@ import errno
 import json
 from concurrent.futures import CancelledError
 from dataclasses import dataclass
+from typing import NamedTuple
 import os
 import subprocess
 import sys
@@ -62,6 +63,31 @@ class _RecordingFrameTime:
     capture_pipeline: object
     clock: object | None = None
     absolute_time: int | None = None
+
+
+@dataclass(frozen=True)
+class EffectFrameSource:
+    """Identity of one captured frame, carried through delayed effects.
+
+    A delayed effect callback returns an older frame's pixels; its output must
+    keep that frame's buffer timing and recording event, and must be dropped
+    when it comes from a capture generation that has since been replaced.
+    """
+
+    pts: int
+    duration: int
+    capture_time: _RecordingFrameTime | None
+    capture_generation: int
+
+
+class DelayedEffectOutput(NamedTuple):
+    """Result of a delayed effect callback: pixels plus their own frame.
+
+    ``output`` is None when no processed frame is ready for this capture slot.
+    """
+
+    output: bytes | EffectFrame | None
+    source: EffectFrameSource | None
 
 
 class _GpuPathFatal(RuntimeError):
@@ -119,6 +145,10 @@ class VideoPipeline:
         self._effects_fps: int = 30  # Can be reduced by performance profile
         self._effect_callback = None
         self._frame_tick_callback = None
+        self._effect_callback_delayed = False
+        # Nonblocking check whether inference may run on the capture thread
+        # (False while a retired pipelined stage job is still running).
+        self._inference_gate = None
         self._alpha_callback = None
         self._preview_callback = None
         self._capture_error_callback = None
@@ -428,9 +458,76 @@ class VideoPipeline:
             return f"jpegdec ! {convert}"
         return "jpegdec"
 
-    def set_effect_callback(self, callback):
-        """Register a BGRA callback returning bytes, EffectFrame or None."""
+    def set_effect_callback(self, callback, *, delayed: bool = False):
+        """Register the per-frame effect callback.
+
+        A ``delayed`` callback is called as ``callback(frame, w, h, source)``
+        and returns a DelayedEffectOutput, so it may answer with an earlier
+        frame (for example from a pipelined inference stage) together with
+        that frame's EffectFrameSource. Either callback may wrap its bytes in
+        EffectFrame to report whether effects actually processed the frame.
+        """
         self._effect_callback = callback
+        self._effect_callback_delayed = delayed
+
+    def set_inference_gate(self, gate):
+        """Register ``gate() -> bool``, checked per frame without blocking.
+
+        While it returns False the direct GPU path emits nothing for the
+        slot instead of running inference beside a retired stage job.
+        """
+        self._inference_gate = gate
+
+    def _inference_allowed(self) -> bool:
+        gate = self._inference_gate
+        return gate is None or bool(gate())
+
+    def _run_effect_callback(self, frame_data, width, height, source):
+        """Return ``(output, processed, source)`` for this capture slot.
+
+        A delayed result is rejected as a whole, before its source is
+        adopted, when it comes from a replaced capture generation or is not
+        a complete BGRA frame. Otherwise the caller would fall back to the
+        current raw pixels under the earlier frame's timestamp.
+        """
+        callback = self._effect_callback
+        try:
+            if callback is None:
+                return frame_data, False, source
+            if self._effect_callback_delayed:
+                result = callback(frame_data, width, height, source)
+                if result is None or result.output is None or result.source is None:
+                    # The stage is filling or retiring. This is not an effect
+                    # failure, and no frame should be emitted for the slot.
+                    return None, False, None
+                if result.source.capture_generation != self._capture_generation:
+                    return None, False, None
+                output = result.output
+                output_source = result.source
+            else:
+                output = callback(frame_data, width, height)
+                output_source = source
+
+            if isinstance(output, EffectFrame):
+                processed = output.processed
+                output = output.data
+            else:
+                processed = output is not frame_data
+
+            try:
+                valid = output is not None and len(output) == width * height * 4
+            except TypeError:
+                valid = False
+            if not valid:
+                if self._effect_callback_delayed:
+                    return None, False, None
+                return frame_data, False, source
+            return output, processed, output_source
+        except Exception as exc:
+            self._report_effect_error(exc)
+            # A real callback failure keeps capture alive with the current raw
+            # frame and its current timestamp. It is distinct from stage warmup.
+            return frame_data, False, source
 
     def set_frame_processor(self, processor, plan_callback,
                             *, wait_for_inflight: bool = False):
@@ -1000,26 +1097,6 @@ class VideoPipeline:
         """Change effects throttle at runtime — no pipeline restart needed."""
         self._effects_fps = min(efps, self._fps)
 
-    def _run_effect_callback(
-        self, frame: bytes, width: int, height: int
-    ) -> tuple[bytes, bool]:
-        callback = self._effect_callback
-        if callback is None:
-            return frame, False
-        try:
-            output = callback(frame, width, height)
-            if isinstance(output, EffectFrame):
-                processed = output.processed
-                output = output.data
-            else:
-                processed = output is not frame
-            if output is None or len(output) != width * height * 4:
-                return frame, False
-            return output, processed
-        except Exception as exc:
-            self._report_effect_error(exc)
-            return frame, False
-
     def _on_effects_sample(self, appsink, capture_generation=None):
         """Capture callback — composites EVERY frame inline for zero edge lag.
 
@@ -1087,9 +1164,17 @@ class VideoPipeline:
                     self._submit_alpha_frame(frame_data, self._width, self._height)
 
             # Inline: composite current frame with latest alpha + all light effects
-            output, processed = self._run_effect_callback(
-                frame_data, self._width, self._height)
-
+            source = EffectFrameSource(
+                buf_pts, buf_duration, capture_time,
+                self._capture_generation if capture_generation is None
+                else capture_generation)
+            output, processed, source = self._run_effect_callback(
+                frame_data, self._width, self._height, source)
+            if source is None:
+                # A delayed stage has no finished frame for this slot.
+                return Gst.FlowReturn.OK
+            buf_pts, buf_duration, capture_time = (
+                source.pts, source.duration, source.capture_time)
             self._tick_output_frame()
 
             # Store for preview
@@ -1204,6 +1289,11 @@ class VideoPipeline:
                 inference_due = self._inference_due()
 
                 if gpu_pure:
+                    if not self._inference_allowed():
+                        # A retired pipelined stage job still owns the
+                        # matte state; emit nothing for this slot.
+                        self._gpu_path_errors = 0
+                        return Gst.FlowReturn.OK
                     try:
                         processed = proc.composite(
                             mirror=mirror, inline_inference=inline)
@@ -1222,8 +1312,19 @@ class VideoPipeline:
                     if (self._alpha_worker_enabled and self._alpha_callback
                             and inference_due):
                         self._submit_alpha_frame(frame_bytes, width, height)
-                    output, processed = self._run_effect_callback(
-                        frame_bytes, width, height)
+                    source = EffectFrameSource(
+                        buf_pts, buf_duration, capture_time,
+                        self._capture_generation if capture_generation is None
+                        else capture_generation)
+                    output, processed, source = self._run_effect_callback(
+                        frame_bytes, width, height, source)
+                    if source is None:
+                        # No finished delayed frame for this slot; never emit
+                        # the unprocessed current source instead.
+                        self._gpu_path_errors = 0
+                        return Gst.FlowReturn.OK
+                    buf_pts, buf_duration, capture_time = (
+                        source.pts, source.duration, source.capture_time)
                     if output is not frame_bytes:
                         proc.set_output_bgra(output)
 
@@ -2222,7 +2323,11 @@ class VideoPipeline:
 
         try:
             if self._recording:
-                self.stop_recording()
+                self.stop_recording(wait=False)
+            # Rec may already have queued EOS on the background thread.
+            # Give that writer the same bounded wait before the app exits.
+            if self._recording_finalizing and not self.wait_for_recording_finalization():
+                print("[NV Broadcast] Recording did not finalize before shutdown", flush=True)
 
             self._close_macos_virtual_camera()
 
