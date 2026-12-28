@@ -24,6 +24,8 @@ class DeviceSelector(Gtk.Box):
         self._label = Gtk.Label(label=label)
         self._label.set_xalign(0)
         self._label.set_hexpand(False)
+        # Shared label column (style.css) so every control starts on one line.
+        self._label.add_css_class("field-label")
         self.append(self._label)
 
         self._dropdown = Gtk.DropDown()

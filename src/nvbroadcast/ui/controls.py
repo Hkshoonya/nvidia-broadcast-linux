@@ -115,12 +115,11 @@ class EffectSlider(Gtk.Box):
 
     def __init__(self, label: str, value: float = 0.7, min_val: float = 0.0, max_val: float = 1.0):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.set_margin_start(16)
-        self.set_margin_end(16)
 
         lbl = Gtk.Label(label=label)
         lbl.set_xalign(0)
         lbl.set_size_request(80, -1)
+        lbl.add_css_class("field-label")
         self.append(lbl)
 
         self._scale = Gtk.Scale.new_with_range(
@@ -156,12 +155,11 @@ class BackgroundModeSelector(Gtk.Box):
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        self.set_margin_start(16)
-        self.set_margin_end(16)
 
         lbl = Gtk.Label(label="Mode")
         lbl.set_xalign(0)
         lbl.set_size_request(80, -1)
+        lbl.add_css_class("field-label")
         self.append(lbl)
 
         self._dropdown = Gtk.DropDown.new_from_strings(["Blur", "Replace with Image", "Remove (Green Screen)"])
@@ -192,13 +190,12 @@ class BackgroundImagePicker(Gtk.Box):
 
     def __init__(self):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        self.set_margin_start(16)
-        self.set_margin_end(16)
 
         choice_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         lbl = Gtk.Label(label="Image")
         lbl.set_xalign(0)
         lbl.set_size_request(80, -1)
+        lbl.add_css_class("field-label")
         choice_row.append(lbl)
 
         self._bundled_paths = find_bundled_backgrounds()
@@ -221,6 +218,7 @@ class BackgroundImagePicker(Gtk.Box):
         file_row.append(self._path_label)
 
         btn = Gtk.Button(label="Browse")
+        btn.add_css_class("browse-btn")
         btn.connect("clicked", self._on_browse)
         file_row.append(btn)
         self.append(file_row)
