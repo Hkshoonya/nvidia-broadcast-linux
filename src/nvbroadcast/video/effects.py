@@ -63,6 +63,14 @@ from nvbroadcast.core.model_download import download_verified_model
 _MODELS_DIR = Path(__file__).parent.parent.parent.parent / "models"
 _RVM_MOBILE_SHA256 = "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828"
 _RVM_RESNET_SHA256 = "25db300fcb6ee27f941a1b52c97856e8d1f13c7f35817f81a612f89af0e8a85c"
+# Official half-precision exports from the same RVM v1.0.0 release.
+_RVM_MOBILE_FP16_SHA256 = "6a0d5ce6cc17702613be548559879b4521ed424cfe14ddc48d1acaa44d616f64"
+_RVM_RESNET_FP16_SHA256 = "a9266f5046411d604bbff38e18c54bf8c70d85d93bbc400564697590f5712738"
+_RVM_RELEASE = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/"
+_RVM_FP16_MODELS = {
+    "rvm_mobilenetv3_fp32.onnx": ("rvm_mobilenetv3_fp16.onnx", _RVM_MOBILE_FP16_SHA256),
+    "rvm_resnet50_fp32.onnx": ("rvm_resnet50_fp16.onnx", _RVM_RESNET_FP16_SHA256),
+}
 _LEARNED_REFINER_MODELS = {
     "replace": _MODELS_DIR / "edge_refiner_replace.onnx",
     "remove": _MODELS_DIR / "edge_refiner_remove.onnx",
@@ -174,6 +182,8 @@ def _create_session(model_path: str, gpu_index: int,
     else:
         from nvbroadcast.core.platform import get_onnx_providers
         providers = get_onnx_providers(gpu_index, use_tensorrt, trt_cache_path=trt_cache_path)
+        if Path(model_path).name in _RVM_FP16_NAMES:
+            providers = _fp16_cuda_providers(providers)
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
     opts.log_severity_level = 3
@@ -614,6 +624,52 @@ def _download_model(filename: str, url: str, sha256: str) -> Path:
     )
 
 
+_RVM_FP16_NAMES = frozenset(name for name, _ in _RVM_FP16_MODELS.values())
+
+
+def _fp16_cuda_providers(providers: list) -> list:
+    """Power-of-two arena growth for the FP16 RVM export.
+
+    With kSameAsRequested the FP16 ResNet50 graph at downsample 0.5
+    fragments the 2 GB arena a little more every frame and fails after
+    about 40 frames; power-of-two growth stays flat (about 500 MiB, less
+    than the FP32 model's 780 MiB).
+    """
+    patched = []
+    for provider in providers:
+        if isinstance(provider, tuple) and provider[0] == "CUDAExecutionProvider":
+            options = dict(provider[1])
+            options["arena_extend_strategy"] = "kNextPowerOfTwo"
+            provider = (provider[0], options)
+        patched.append(provider)
+    return patched
+
+
+def _gpu_has_fast_fp16(gpu_index: int) -> bool:
+    """Tensor-core GPUs (compute capability 7.0+) run RVM in FP16 faster.
+
+    Pascal and older execute FP16 at a fraction of FP32 speed, so they keep
+    the FP32 model.
+    """
+    try:
+        import cupy as cp
+        major = int(str(cp.cuda.Device(gpu_index).compute_capability)[:-1] or 0)
+        return major >= 7
+    except Exception:
+        return False
+
+
+def _session_io_dtype(session) -> type:
+    """Element type the session expects for src and recurrent states."""
+    try:
+        for value in session.get_inputs():
+            if value.name == "src":
+                return np.float16 if "float16" in value.type else np.float32
+    except Exception:
+        pass
+    return np.float32
+
+
 def _get_device_name(session: ort.InferenceSession, gpu_index: int) -> str:
     """Get a human-readable device name from session."""
     active = session.get_providers()[0]
@@ -652,6 +708,10 @@ class _RVMBackend:
         self._state_input_shape = None
         self._active_trt = False
         self._base_model_path = None
+        # CUDA sessions may use the FP16 export; CPU and TensorRT sessions
+        # always build from the FP32 base model.
+        self._cuda_model_path = None
+        self._io_dtype_cache = (None, np.float32)
         self._trt_model_path = None
         self._trt_cache_path = None
         self._trt_requested = False
@@ -690,6 +750,7 @@ class _RVMBackend:
         )
         self._base_model_path = base_model_path
         self._trt_requested = bool(use_tensorrt) and not self._cpu_only
+        self._cuda_model_path = self._select_cuda_model(base_model_path)
         self._trt_disabled = False
         self._trt_session_shape = None
         self._trt_model_path = base_model_path
@@ -706,11 +767,18 @@ class _RVMBackend:
             self._trt_cache_path = str(get_trt_cache_dir(self._gpu_index))
         try:
             self.session = _create_session(
-                base_model_path,
+                base_model_path if self._cpu_only else self._cuda_model_path,
                 self._gpu_index,
                 use_tensorrt=False,
                 cpu_only=self._cpu_only,
             )
+            if (self._cuda_model_path != base_model_path
+                    and self.session.get_providers()[:1] != ["CUDAExecutionProvider"]):
+                # FP16 only pays off on CUDA; anything else gets FP32.
+                _release_session(self.session)
+                self._cuda_model_path = base_model_path
+                self.session = _create_session(
+                    base_model_path, self._gpu_index, use_tensorrt=False)
         except Exception as exc:
             if self._cpu_only or not self._is_cuda_runtime_error(exc):
                 raise
@@ -738,6 +806,39 @@ class _RVMBackend:
         self._trt_seed_shape = None
         return self._session_description()
 
+    def _select_cuda_model(self, base_model_path: Path) -> Path:
+        """Pick the FP16 export for CUDA inference when it is a clear win."""
+        fp16 = _RVM_FP16_MODELS.get(base_model_path.name)
+        if (
+            fp16 is None
+            or self._cpu_only
+            or self._trt_requested
+            or os.getenv("NVBROADCAST_RVM_FP32") == "1"
+            or "CUDAExecutionProvider" not in ort.get_available_providers()
+            or not _gpu_has_fast_fp16(self._gpu_index)
+        ):
+            return base_model_path
+        filename, sha256 = fp16
+        try:
+            return _download_model(filename, _RVM_RELEASE + filename, sha256)
+        except Exception as exc:
+            print(f"[NV Broadcast] FP16 RVM unavailable, using FP32: {exc}", flush=True)
+            return base_model_path
+
+    def _io_dtype(self) -> type:
+        session = self.session
+        cached_session, dtype = self._io_dtype_cache
+        if cached_session is not session:
+            dtype = _session_io_dtype(session)
+            self._io_dtype_cache = (session, dtype)
+        return dtype
+
+    def _match_state_dtype(self, dtype) -> None:
+        """Recurrent state follows the active session across FP16/FP32 swaps."""
+        if self._r1 is not None and self._r1.dtype != dtype:
+            self._r1, self._r2, self._r3, self._r4 = (
+                r.astype(dtype) for r in (self._r1, self._r2, self._r3, self._r4))
+
     def _session_description(self) -> str:
         device = _get_device_name(self.session, self._gpu_index)
         msg = f"RVM loaded on {device} | {QUALITY_PRESETS[self._quality]['label']}"
@@ -760,7 +861,7 @@ class _RVMBackend:
             return
         self._release_active_session()
         self.reset_state()
-        self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+        self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
         self._active_trt = False
         self._trt_disabled = True
         self._trt_session_shape = None
@@ -792,7 +893,7 @@ class _RVMBackend:
             return
         self._release_active_session()
         self.reset_state()
-        self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+        self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
 
     def _sync_runtime_provider_state(self) -> None:
         """Report provider fallback and keep TensorRT flags aligned with the session."""
@@ -874,7 +975,7 @@ class _RVMBackend:
             fallback_reason = f"the original runtime failure ({exc})"
             try:
                 self.session = _create_session(
-                    self._base_model_path,
+                    self._cuda_model_path or self._base_model_path,
                     self._gpu_index,
                     use_tensorrt=False,
                 )
@@ -964,7 +1065,7 @@ class _RVMBackend:
             self._trt_session_shape = None
             self._active_trt = False
             if self.session is None or "CUDAExecutionProvider" not in self.session.get_providers()[0]:
-                self.session = _create_session(self._base_model_path, self._gpu_index, use_tensorrt=False)
+                self.session = _create_session(self._cuda_model_path or self._base_model_path, self._gpu_index, use_tensorrt=False)
             return
 
         old_session = self.session
@@ -1054,6 +1155,11 @@ class _RVMBackend:
         np.multiply(rgb.transpose(2, 0, 1), np.float32(1.0 / 255.0),
                     out=src[0], dtype=np.float32)
         self._ensure_state_shape(infer_w, infer_h)
+        src32 = src
+        io_dtype = self._io_dtype()
+        if io_dtype is not np.float32:
+            src = src32.astype(io_dtype)
+        self._match_state_dtype(io_dtype)
 
         inputs = {
             'src': src,
@@ -1066,7 +1172,10 @@ class _RVMBackend:
         output_names = ['pha', 'r1o', 'r2o', 'r3o', 'r4o']
         try:
             if self._trt_requested and not self._trt_disabled:
-                self._ensure_trt_state(src, infer_w, infer_h)
+                # TensorRT engines are built from the FP32 model.
+                self._ensure_trt_state(src32, infer_w, infer_h)
+                self._match_state_dtype(self._io_dtype())
+                inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                 inputs['r1i'] = self._r1
                 inputs['r2i'] = self._r2
                 inputs['r3i'] = self._r3
@@ -1075,6 +1184,8 @@ class _RVMBackend:
         except Exception as exc:
             if self._active_trt:
                 self._fallback_to_cuda()
+                self._match_state_dtype(self._io_dtype())
+                inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                 inputs['r1i'] = self._r1
                 inputs['r2i'] = self._r2
                 inputs['r3i'] = self._r3
@@ -1087,6 +1198,7 @@ class _RVMBackend:
                         print(f"[NV Broadcast] RVM state reset after recoverable shape transition: {exc}", flush=True)
                         self._reset_retry_logged = True
                     self.reset_state()
+                    self._match_state_dtype(self._io_dtype())
                     self._state_input_shape = (infer_w, infer_h)
                     inputs['r1i'] = self._r1
                     inputs['r2i'] = self._r2
@@ -1094,6 +1206,8 @@ class _RVMBackend:
                     inputs['r4i'] = self._r4
                     outputs = self.session.run(output_names, inputs)
                 elif self._is_cuda_runtime_error(exc) and self._recover_cuda_session(exc):
+                    self._match_state_dtype(self._io_dtype())
+                    inputs['src'] = src32.astype(self._io_dtype(), copy=False)
                     inputs['r1i'] = self._r1
                     inputs['r2i'] = self._r2
                     inputs['r3i'] = self._r3
@@ -1104,6 +1218,8 @@ class _RVMBackend:
 
         self._sync_runtime_provider_state()
         alpha = outputs[0][0, 0]
+        if alpha.dtype != np.float32:
+            alpha = alpha.astype(np.float32)
         self._r1, self._r2 = outputs[1], outputs[2]
         self._r3, self._r4 = outputs[3], outputs[4]
         self._state_input_shape = (infer_w, infer_h)
@@ -1163,19 +1279,20 @@ class _RVMBackend:
         Returns the seed frame's alpha (numpy, at infer resolution).
         """
         cp = self._cupy
+        io_dtype = self._io_dtype()
         inputs = {
-            'src': cp.asnumpy(src_gpu),
-            'r1i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r2i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r3i': np.zeros((1, 1, 1, 1), dtype=np.float32),
-            'r4i': np.zeros((1, 1, 1, 1), dtype=np.float32),
+            'src': cp.asnumpy(src_gpu).astype(io_dtype, copy=False),
+            'r1i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r2i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r3i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
+            'r4i': np.zeros((1, 1, 1, 1), dtype=io_dtype),
             'downsample_ratio': self._downsample_ratio,
         }
         outputs = self.session.run(None, inputs, run_options)
         self._r_gpu_in = [cp.asarray(outputs[i]) for i in (2, 3, 4, 5)]
         self._r_gpu_out = [cp.empty_like(x) for x in self._r_gpu_in]
-        self._fgr_gpu = cp.empty((1, 3, infer_h, infer_w), dtype=cp.float32)
-        self._pha_gpu = cp.empty((1, 1, infer_h, infer_w), dtype=cp.float32)
+        self._fgr_gpu = cp.empty((1, 3, infer_h, infer_w), dtype=io_dtype)
+        self._pha_gpu = cp.empty((1, 1, infer_h, infer_w), dtype=io_dtype)
         self._iob_shape = (infer_w, infer_h)
         self._iob_active = True
         self._state_input_shape = (infer_w, infer_h)
@@ -1207,6 +1324,9 @@ class _RVMBackend:
 
         src_gpu = self._preprocess_gpu(frame_gpu, infer_w, infer_h)
         self._ensure_state_shape(infer_w, infer_h)
+        io_dtype = self._io_dtype()
+        if io_dtype is not np.float32:
+            src_gpu = src_gpu.astype(io_dtype)
 
         if not self._iob_active or self._iob_shape != (infer_w, infer_h):
             alpha_small = cp.asarray(
@@ -1215,26 +1335,26 @@ class _RVMBackend:
             io = self.session.io_binding()
             io.bind_input(
                 'src', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=tuple(src_gpu.shape),
+                element_type=io_dtype, shape=tuple(src_gpu.shape),
                 buffer_ptr=src_gpu.data.ptr)
             for name, buf in zip(('r1i', 'r2i', 'r3i', 'r4i'), self._r_gpu_in):
                 io.bind_input(
                     name, device_type='cuda', device_id=self._gpu_index,
-                    element_type=np.float32, shape=tuple(buf.shape),
+                    element_type=io_dtype, shape=tuple(buf.shape),
                     buffer_ptr=buf.data.ptr)
             io.bind_cpu_input('downsample_ratio', self._downsample_ratio)
             io.bind_output(
                 'fgr', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=tuple(self._fgr_gpu.shape),
+                element_type=io_dtype, shape=tuple(self._fgr_gpu.shape),
                 buffer_ptr=self._fgr_gpu.data.ptr)
             io.bind_output(
                 'pha', device_type='cuda', device_id=self._gpu_index,
-                element_type=np.float32, shape=(1, 1, infer_h, infer_w),
+                element_type=io_dtype, shape=(1, 1, infer_h, infer_w),
                 buffer_ptr=self._pha_gpu.data.ptr)
             for name, buf in zip(('r1o', 'r2o', 'r3o', 'r4o'), self._r_gpu_out):
                 io.bind_output(
                     name, device_type='cuda', device_id=self._gpu_index,
-                    element_type=np.float32, shape=tuple(buf.shape),
+                    element_type=io_dtype, shape=tuple(buf.shape),
                     buffer_ptr=buf.data.ptr)
             # ORT executes on its EP-level stream, which does not wait for
             # cupy's null stream: without this fence it can read src_gpu
@@ -1251,6 +1371,8 @@ class _RVMBackend:
             self._r_gpu_in, self._r_gpu_out = self._r_gpu_out, self._r_gpu_in
             alpha_small = self._pha_gpu[0, 0]
 
+        if alpha_small.dtype != cp.float32:
+            alpha_small = alpha_small.astype(cp.float32)
         if alpha_small.shape[0] != height or alpha_small.shape[1] != width:
             from cupyx.scipy import ndimage as cndi
             alpha_small = cp.clip(alpha_small, 0, 1)
@@ -1931,6 +2053,9 @@ class VideoEffects:
         self._gpu_morph_footprints = {}
         self._gpu_matte_warned = False
         self._gpu_infer_warned = False
+        # Replace mode joins the device-resident matte path until a GPU
+        # step fails once; then Replace stays on the CPU helpers.
+        self._gpu_replace_failed = False
         # (frame, frame_gpu) from GPU inference, reused by _composite_fused
         self._pending_frame_gpu = None
         # Replace-mode fringe despill depends only on the camera frame and the
@@ -1986,6 +2111,7 @@ class VideoEffects:
         self._temporal_gpu_failed_devices = set()
         self._gpu_matte_warned = False
         self._gpu_infer_warned = False
+        self._gpu_replace_failed = False
         self._reset_fused_gpu_caches(clear_bg=True)
 
     def _prepare_backend_handoff(self):
@@ -2711,13 +2837,21 @@ class VideoEffects:
                     self._prev_alpha_gpu = alpha.copy()
                 return alpha
 
-            # GPU matte path is blur-only, so use the blur-mode constants.
-            base_scale = 0.2
-            edge_scale = 2.5
-            fringe_scale = 3.5
-            max_weight = 0.7
-            fringe_min, fringe_max = 0.03, 0.30
-            drop_scale = 0.2
+            replace = self._bg_mode == "replace"
+            if replace:
+                base_scale = 0.16
+                edge_scale = 2.15
+                fringe_scale = 3.15
+                max_weight = 0.66
+                fringe_min, fringe_max = 0.03, 0.26
+                drop_scale = 0.2
+            else:
+                base_scale = 0.2
+                edge_scale = 2.5
+                fringe_scale = 3.5
+                max_weight = 0.7
+                fringe_min, fringe_max = 0.03, 0.30
+                drop_scale = 0.2
 
             diff = cp.abs(alpha - prev)
             motion_gate = cp.clip(1.0 - diff.mean() * 20.0, 0.15, 1.0)
@@ -2731,6 +2865,9 @@ class VideoEffects:
             weight = cp.clip(weight, 0, max_weight)
             dropping = alpha < prev - 0.05
             weight[dropping] *= drop_scale
+            if replace:
+                # Same local release as the CPU Replace path.
+                weight *= cp.clip((0.24 - diff) / 0.16, 0.0, 1.0)
 
             result = weight * prev + (1.0 - weight) * alpha
 
@@ -2965,6 +3102,8 @@ class VideoEffects:
             if matte_version is not None and matte_version != self._matte_version:
                 return alpha
             prev = self._stable_alpha
+        if prev is not None and not isinstance(prev, np.ndarray):
+            prev = None  # left by the GPU Replace path
 
         stable = self._stabilized_replacement_alpha(alpha, prev, preserve_detail)
         matte = self._replacement_matte_from_stable(
@@ -3153,7 +3292,7 @@ class VideoEffects:
             alpha_serial = self._current_alpha_serial(alpha, captured_serial)
             if (
                 alpha_serial is not None
-                and self._cached_replace_matte is not None
+                and isinstance(self._cached_replace_matte, np.ndarray)
                 and self._cached_replace_matte_source_serial == alpha_serial
                 and self._cached_replace_matte.shape == alpha.shape
             ):
@@ -3435,10 +3574,101 @@ class VideoEffects:
         matte_roi[stable_y, stable_x] = weight * prev_stable + (1.0 - weight) * matte_stable
         return matte
 
+    def _replacement_matte_gpu(self, alpha, matte_version: int | None = None):
+        """Device-resident _replacement_matte_cached (Replace on the GPU)."""
+        with self._replace_matte_lock:
+            return self._replacement_matte_gpu_locked(alpha, matte_version)
+
+    def _replacement_matte_gpu_locked(self, alpha, matte_version: int | None = None):
+        from nvbroadcast.video import replace_gpu
+        cp = self._cupy
+        with self._state_lock:
+            if matte_version is not None and matte_version != self._matte_version:
+                return alpha
+            alpha_serial = self._cached_alpha_serial if self._cached_alpha is alpha else None
+            cached = self._cached_replace_matte
+            if (
+                alpha_serial is not None
+                and isinstance(cached, cp.ndarray)
+                and self._cached_replace_matte_source_serial == alpha_serial
+                and cached.shape == alpha.shape
+            ):
+                return cached.copy()
+            prev = self._stable_alpha
+
+        preserve_detail = self._quality in self._DETAIL_QUALITY_PRESETS
+        if not isinstance(prev, cp.ndarray) or prev.shape != alpha.shape:
+            stable = alpha.copy()
+        else:
+            # _stabilized_replacement_alpha, motion gate kept on the device.
+            diff = cp.abs(alpha - prev)
+            gate = cp.clip(1.0 - diff.mean() * 18.0, 0.2, 1.0)
+            base_w, edge_w, fringe_w = (
+                (0.05, 0.11, 0.16) if preserve_detail else (0.07, 0.15, 0.21))
+            weight = cp.full(alpha.shape, base_w, dtype=cp.float32) * gate
+            weight = cp.where((alpha > 0.02) & (alpha < 0.98), edge_w * gate, weight)
+            weight = cp.where((alpha > 0.02) & (alpha < 0.35), fringe_w * gate, weight)
+            weight = cp.where(alpha < prev - 0.04,
+                              weight * (0.10 if preserve_detail else 0.18), weight)
+            weight = cp.clip(weight, 0.0, 0.24 if preserve_detail else 0.30)
+            stable = (weight * prev + (1.0 - weight) * alpha).astype(cp.float32)
+
+        tone = getattr(self, "_replacement_tone_lut", None)
+        if tone is None:
+            # Builds and caches the CPU tone curve as a side effect.
+            self._replacement_matte_from_stable(
+                np.zeros((8, 8), np.float32), np.zeros((8, 8), np.float32), True)
+            tone = self._replacement_tone_lut
+        matte = replace_gpu.replacement_matte_from_stable(
+            cp, alpha, stable, preserve_detail=preserve_detail, tone_lut_f32=tone)
+
+        with self._state_lock:
+            if matte_version is not None and matte_version != self._matte_version:
+                return alpha
+            self._stable_alpha = stable
+            alpha_serial = self._cached_alpha_serial if self._cached_alpha is alpha else None
+            self._cached_replace_matte = matte.copy()
+            self._cached_replace_matte_source_serial = alpha_serial
+        return matte
+
+    def _final_matte_replace_gpu(self, fg_gpu, alpha, matte_version: int | None = None):
+        """Replace-mode _final_matte with every step on the GPU."""
+        from nvbroadcast.video import replace_gpu
+        cp = self._cupy
+        h, w = alpha.shape
+        matte = self._replacement_matte_gpu(alpha, matte_version)
+        matte = replace_gpu.edge_aware(
+            cp, fg_gpu, matte,
+            preserve_detail=self._quality in self._DETAIL_QUALITY_PRESETS)
+        with self._state_lock:
+            prev = (self._latest_final_matte_u8_gpu
+                    if self._latest_final_matte_size == (w, h) else None)
+        return replace_gpu.stabilize_edges(cp, matte, prev)
+
+    def _frame_on_device(self, frame: np.ndarray):
+        """The GPU copy of ``frame``, reusing the inference upload if any."""
+        pending = self._pending_frame_gpu
+        if pending is not None and pending[0] is frame:
+            return pending[1]
+        fg_gpu = self._cupy.asarray(frame)
+        self._pending_frame_gpu = (frame, fg_gpu)
+        return fg_gpu
+
     def _final_matte(self, frame: np.ndarray, alpha: np.ndarray,
                      matte_version: int | None = None,
                      source_alpha: np.ndarray | None = None,
                      replace_matte: np.ndarray | None = None) -> np.ndarray:
+        cp = self._cupy
+        if (self._bg_mode == "replace" and cp is not None
+                and isinstance(alpha, cp.ndarray)):
+            try:
+                return self._final_matte_replace_gpu(
+                    self._frame_on_device(frame), alpha, matte_version)
+            except Exception as e:
+                self._disable_gpu_replace(e)
+                alpha = cp.asnumpy(alpha)
+                if isinstance(source_alpha, cp.ndarray):
+                    source_alpha = cp.asnumpy(source_alpha)
         if self._bg_mode == "replace":
             if replace_matte is not None and replace_matte.shape == alpha.shape:
                 matte = replace_matte
@@ -3568,7 +3798,7 @@ class VideoEffects:
         # The GPU matte only helps the blur-mode fused path; any other route
         # (mode switched mid-flight, size mismatch) needs numpy semantics.
         if alpha_is_gpu and (
-            self._bg_mode != "blur"
+            (self._bg_mode != "blur" and not self._gpu_replace_ready())
             or self._compositing not in ("cupy", "gstreamer_gl")
             or not self._use_fused_kernel
             or alpha.shape[0] != height
@@ -3576,6 +3806,8 @@ class VideoEffects:
         ):
             alpha = cp.asnumpy(alpha)
             alpha_is_gpu = False
+        if not alpha_is_gpu and cp is not None and isinstance(source_alpha, cp.ndarray):
+            source_alpha = cp.asnumpy(source_alpha)
         # Ensure alpha matches frame dimensions
         if alpha.shape[0] != height or alpha.shape[1] != width:
             alpha = cv2.resize(alpha, (width, height), interpolation=cv2.INTER_LINEAR)
@@ -3592,6 +3824,11 @@ class VideoEffects:
                                       replace_matte=replace_matte)
         finally:
             prepared_fg = self._replace_despill_result(despill_future)
+        if alpha_is_gpu and not isinstance(alpha, cp.ndarray):
+            # GPU Replace failed inside _final_matte and fell back to CPU.
+            alpha_is_gpu = False
+            if isinstance(source_alpha, cp.ndarray):
+                source_alpha = cp.asnumpy(source_alpha)
         with self._state_lock:
             if matte_version is None or matte_version == self._matte_version:
                 if alpha_is_gpu:
@@ -3619,6 +3856,8 @@ class VideoEffects:
         if alpha_is_gpu:
             # Fused path failed — the CPU compositors need a numpy matte.
             alpha = cp.asnumpy(alpha)
+            if isinstance(source_alpha, cp.ndarray):
+                source_alpha = cp.asnumpy(source_alpha)
 
         # Standard compositing path
         if self._bg_mode == "blur":
@@ -3637,12 +3876,13 @@ class VideoEffects:
         """Start replace-mode fringe cleanup on the helper thread.
 
         Only the source-alpha variant is independent of the final matte; the
-        rare fallback without a source alpha keeps the serial order.
+        rare fallback without a source alpha keeps the serial order. A
+        device-resident source alpha is cleaned up on the GPU instead.
         """
         if (
             self._bg_mode != "replace"
             or self._bg_image is None
-            or source_alpha is None
+            or not isinstance(source_alpha, np.ndarray)
             or source_alpha.shape != frame.shape[:2]
         ):
             return None
@@ -3840,9 +4080,9 @@ class VideoEffects:
 
     # ─── Device-resident frame path ──────────────────────────────────────
     #
-    # cupy BGRA in -> cupy BGRA out, no CPU frame ever materialized. Only
-    # blur mode qualifies: remove/replace run CPU matte helpers
-    # (_final_matte, learned refiners) that need the numpy frame anyway.
+    # cupy BGRA in -> cupy BGRA out, no CPU frame ever materialized. Blur
+    # qualifies, and Replace with an image (see _gpu_replace_ready). Remove
+    # runs CPU matte helpers that need the numpy frame anyway.
     # Every entry point returns None when the frame can't stay on-device;
     # the caller then falls back to the CPU path for that frame.
 
@@ -3902,19 +4142,37 @@ class VideoEffects:
         alpha, matte_version = self._matte_snapshot()
         if alpha is None or alpha.shape[0] != height or alpha.shape[1] != width:
             return None
+        return self._composite_device_frame(
+            fg_gpu, alpha, matte_version, width, height, mirror)
+
+    def _composite_device_frame(self, fg_gpu, alpha, matte_version,
+                                width: int, height: int, mirror: bool):
+        """Final matte + fused composite for a device-resident frame."""
         cp = self._cupy
         try:
             with self._gpu_cache_lock, cp.cuda.Device(self._gpu_index):
-                # blur mode: _final_matte is the identity, so the snapshot
-                # is already final — store it for CPU consumers and blend.
-                self._store_final_matte_gpu(alpha, width, height, matte_version)
+                if self._bg_mode == "replace":
+                    from nvbroadcast.video import replace_gpu
+                    with self._state_lock:
+                        source_alpha = (self._cached_source_alpha
+                                        if self._cached_alpha is alpha else None)
+                    final = self._final_matte_replace_gpu(fg_gpu, alpha, matte_version)
+                    spill = source_alpha if isinstance(source_alpha, cp.ndarray) else alpha
+                    fg_gpu = replace_gpu.despill(cp, fg_gpu, spill)
+                else:
+                    # blur mode: _final_matte is the identity, so the
+                    # snapshot is already final.
+                    final = alpha
+                self._store_final_matte_gpu(final, width, height, matte_version)
                 output_gpu = self._composite_fused_gpu(
-                    fg_gpu, alpha, width, height, mirror=mirror)
+                    fg_gpu, final, width, height, mirror=mirror)
                 if output_gpu is not None:
                     self.last_output_mirrored = mirror
                 return output_gpu
         except Exception as e:
             self.last_output_face_overlay = (False, False)
+            if self._bg_mode == "replace":
+                self._disable_gpu_replace(e)
             print(f"[NV Broadcast] GPU composite failed: {e}", flush=True)
             return None
 
@@ -3957,19 +4215,8 @@ class VideoEffects:
             raise CancelledError
         if alpha is None or alpha.shape[0] != height or alpha.shape[1] != width:
             return None
-        cp = self._cupy
-        try:
-            with self._gpu_cache_lock, cp.cuda.Device(self._gpu_index):
-                self._store_final_matte_gpu(alpha, width, height, matte_version)
-                output_gpu = self._composite_fused_gpu(
-                    fg_gpu, alpha, width, height, mirror=mirror)
-                if output_gpu is not None:
-                    self.last_output_mirrored = mirror
-                return output_gpu
-        except Exception as e:
-            self.last_output_face_overlay = (False, False)
-            print(f"[NV Broadcast] GPU composite failed: {e}", flush=True)
-            return None
+        return self._composite_device_frame(
+            fg_gpu, alpha, matte_version, width, height, mirror)
 
     def _run_inference(self, frame: np.ndarray | None, width: int, height: int,
                        matte_version: int | None = None,
@@ -4076,7 +4323,13 @@ class VideoEffects:
                     # float copy and repeated full-frame conversion.
                     source_alpha = cv2.multiply(alpha, 255, dtype=cv2.CV_8U)
                 elif self._bg_mode == "replace":
-                    source_alpha = alpha.copy()
+                    cp = self._cupy
+                    if cp is not None and isinstance(alpha, cp.ndarray):
+                        # Stage workers may have another current device.
+                        with cp.cuda.Device(self._gpu_index):
+                            source_alpha = alpha.copy()
+                    else:
+                        source_alpha = alpha.copy()
                 else:
                     source_alpha = None
                 # Refine first, then temporal smooth on the FINAL output.
@@ -4194,17 +4447,48 @@ class VideoEffects:
     def _gpu_matte_eligible(self) -> bool:
         """Whether the matte can stay device-resident through refinement.
 
-        Blur mode only: remove/replace run CPU-side matte helpers
-        (_final_matte, learned refiners) that would force downloads anyway.
-        Edge refine hands the matte to a CPU/ORT refiner mid-pipeline.
+        Blur, and Replace with an image (see _gpu_replace_ready). Remove
+        still runs CPU-side matte helpers. Edge refine hands the matte to a
+        CPU/ORT refiner mid-pipeline.
         """
         return (
             self._cupy is not None
             and self._compositing in ("cupy", "gstreamer_gl")
             and self._use_fused_kernel
-            and self._bg_mode == "blur"
+            and (self._bg_mode == "blur" or self._gpu_replace_ready())
             and not self._edge_refine_enabled
         )
+
+    def _gpu_replace_ready(self) -> bool:
+        """Replace can run its matte cleanup on the GPU (replace_gpu.py).
+
+        Needs a background image, no learned Replace refiner, an HD frame
+        whose sides divide by 4 (the CPU helpers switch to half/quarter
+        resolution work at HD), and no earlier GPU failure.
+        NVBROADCAST_GPU_REPLACE=0 keeps Replace on the CPU.
+        """
+        if (
+            self._bg_mode != "replace"
+            or self._bg_image is None
+            or self._gpu_replace_failed
+            or os.environ.get("NVBROADCAST_GPU_REPLACE", "1") == "0"
+        ):
+            return False
+        refiner = self._learned_refiners.get("replace")
+        if refiner is not None and refiner.available:
+            return False
+        size = self._last_frame_size
+        if size is None:
+            return False
+        w, h = size
+        hd = max(h, w) >= 960 or min(h, w) >= 540
+        return hd and w % 4 == 0 and h % 4 == 0
+
+    def _disable_gpu_replace(self, exc: Exception) -> None:
+        if not self._gpu_replace_failed:
+            print(f"[NV Broadcast] GPU Replace cleanup failed, using CPU: {exc}",
+                  flush=True)
+        self._gpu_replace_failed = True
 
     def _refine_alpha(self, alpha: np.ndarray) -> np.ndarray:
         if self._gpu_matte_eligible():
@@ -4217,7 +4501,9 @@ class VideoEffects:
                         alpha_gpu = alpha
                     return self._refine_alpha_full_gpu(alpha_gpu)
             except Exception as e:
-                if not self._gpu_matte_warned:
+                if self._bg_mode == "replace":
+                    self._disable_gpu_replace(e)
+                elif not self._gpu_matte_warned:
                     self._gpu_matte_warned = True
                     print(f"[NV Broadcast] GPU matte refine failed, "
                           f"using CPU path: {e}", flush=True)
@@ -4306,6 +4592,17 @@ class VideoEffects:
         sigma derived from ksize the way cv2 does for sigma=0).
         """
         cp = self._cupy
+        if self._bg_mode == "replace":
+            from nvbroadcast.video import replace_gpu
+            preserve_detail = self._quality in self._DETAIL_QUALITY_PRESETS
+            return replace_gpu.refine_replace(
+                cp, alpha_gpu.astype(cp.float32, copy=False),
+                preserve_detail=preserve_detail,
+                dilate_size=self._dilate_size,
+                softness_sizes=self._edge_softness_sizes(
+                    (3,) if preserve_detail else (5, 3, 3)),
+                tone_lut_u8=self._refinement_tone_lut(True, preserve_detail),
+            )
         from cupyx.scipy import ndimage as cndi
 
         a8 = cp.clip(alpha_gpu * 255, 0, 255).astype(cp.uint8)
@@ -4614,7 +4911,11 @@ class VideoEffects:
             # Keep replace cleanup aligned with the standard path. Remove-mode
             # cleanup runs inside the fused GPU compositor so this path can
             # still reuse the frame upload performed for inference.
-            if self._bg_mode == "replace" and self._bg_image is not None:
+            device_array = getattr(cp, "ndarray", None)
+            gpu_replace = (self._bg_mode == "replace" and self._bg_image is not None
+                           and device_array is not None
+                           and isinstance(alpha, device_array))
+            if self._bg_mode == "replace" and self._bg_image is not None and not gpu_replace:
                 frame = self._replace_foreground(
                     frame, alpha if source_alpha is None else source_alpha,
                     prepared_fg)
@@ -4625,6 +4926,11 @@ class VideoEffects:
                 fg_gpu = pending[1]
             else:
                 fg_gpu = cp.asarray(frame)
+            if gpu_replace:
+                from nvbroadcast.video import replace_gpu
+                spill_alpha = alpha if source_alpha is None else source_alpha
+                fg_gpu = replace_gpu.despill(
+                    cp, fg_gpu, cp.asarray(spill_alpha, dtype=cp.float32))
 
             output_gpu = self._composite_fused_gpu(
                 fg_gpu, alpha, width, height, mirror=mirror, bg_frame=frame)
@@ -4660,7 +4966,7 @@ class VideoEffects:
         elif self._bg_mode == "remove":
             bg_gpu = self._gpu_green_bg(height, width)
         else:
-            if bg_frame is None:
+            if bg_frame is None and self._bg_image is None:
                 return None
             bg = self._get_bg_image(bg_frame, width, height)
             bg_source_id = id(bg)
